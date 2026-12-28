@@ -1,4 +1,5 @@
 import json,tempfile,time,unittest,threading,socket,sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request,urlopen
@@ -220,7 +221,7 @@ class AppTest(unittest.TestCase):
     def test_status_during_incomplete_legacy_migration(self):
         state = self.create('Legacy', 'paper')
         path = self.c._db(state['selected']['id'])
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute('DROP TABLE model_calls')
             db.execute('CREATE TABLE model_calls (id INTEGER PRIMARY KEY, day TEXT, time TEXT, correlation TEXT, decision TEXT, kind TEXT)')
         self.assertEqual(self.data('/api/status')['data']['shadow_reviews'], [])
@@ -232,7 +233,7 @@ class AppTest(unittest.TestCase):
             p['config'].pop(field)
         p.pop('shadow_enabled');profile_path.write_text(json.dumps(p))
         path=self.c._db(ident)
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             body=json.loads(db.execute('SELECT body FROM state').fetchone()[0]);body['config']=p['config']
             for field in ('day_hwm','loss_streak','cooldown_until','equity_stale'):body.pop(field)
             db.execute('UPDATE state SET body=?',(json.dumps(body),))

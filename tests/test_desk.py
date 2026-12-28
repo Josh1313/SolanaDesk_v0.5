@@ -1,9 +1,11 @@
-import tempfile,unittest
+import sqlite3,tempfile,unittest
+from unittest.mock import patch
 from datetime import datetime,timedelta,timezone
 from dataclasses import replace
 from pathlib import Path
 from desk.core import Desk,Config,Tick,Filter,Executor
-from desk.web import snapshot
+from desk.diagnostics import Diagnostics
+from desk.web import profile_summary, snapshot
 from desk.fixtures import ticks
 
 class TestDesk(unittest.TestCase):
@@ -86,4 +88,27 @@ class TestDesk(unittest.TestCase):
         self.assertEqual(self.d.db.execute("SELECT reason FROM trades WHERE side='SELL'").fetchone()[0],'TRAILING_STOP')
     def test_config_immutable(self):
         with self.assertRaises(ValueError):Desk(self.path,Config(initial_cash=500))
+
+    def test_journal_connections_close_without_garbage_collection(self):
+        # Retain references so even on Linux a leaked handle cannot pass by accident.
+        connect = sqlite3.connect
+        connections = []
+
+        def capture(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            connections.append(db)
+            self.addCleanup(db.close)
+            return db
+
+        with patch.object(sqlite3, 'connect', side_effect=capture):
+            snapshot(self.path)
+            profile_summary(self.path)
+            Diagnostics().collect(self.path, self.d.c, self.d.s)
+            with self.assertRaises(ValueError):
+                Desk(self.path, Config(initial_cash=500))
+        self.assertTrue(connections)
+        for db in connections:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute('SELECT 1')
+        self.assertEqual(self.d.db.execute('SELECT COUNT(*) FROM state').fetchone()[0], 1)
 if __name__=='__main__':unittest.main()

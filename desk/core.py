@@ -282,6 +282,14 @@ class Desk:
         self.model_key=model_key
         self.entry_allowed=lambda:True
         self.db=sqlite3.connect(path,timeout=10)
+        try:
+            self._load_journal(config, mode)
+        except BaseException:
+            # A failed constructor never hands the connection to the caller.
+            self.db.close()
+            raise
+
+    def _load_journal(self, config: Config, mode: str) -> None:
         self.db.row_factory=sqlite3.Row
         self.db.executescript("""
         PRAGMA journal_mode=WAL;

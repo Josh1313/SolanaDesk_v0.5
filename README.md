@@ -101,6 +101,8 @@ python3 -m venv .venv
 
 Replace the cloud wallet path with a writable directory outside your checkout on other machines. Use Practice for an offline check.
 
+On Windows, run `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` from the repository root in PowerShell. Tests use temporary journals. Close SQLite readers explicitly after each query group, even after a failed wallet open. A connection's transaction context alone does not close it, and Windows may block cleanup while the database or its WAL files are still open.
+
 The local controller in `desk/app.py` feeds observations to the SQLite-backed simulator in `desk/core.py`. Market Paper checks the candidate and all open positions for freshness again after model review. When a portfolio lock triggers sales, each asset uses its own price and route checks. The sales share the triggering observation's timestamp and event ID for attribution in `desk/diagnostics.py`. Existing trades retain their original timestamps.
 
 If all discovery feeds are unavailable, the engine retries after 60 seconds. An unexpected worker failure stops monitoring and shows **ERROR**. Open simulated positions can remain open. Check `logs/logger.txt` under the wallet root (or the launcher console if the file is unwritable) for UTC time, exception type and stack locations. The log omits exception messages and local variables. Check the journal and resolve the error before restarting. Wallet events remain in each wallet's SQLite journal. Before upgrading or reverting, stop the app and back up the entire wallet folder. Restore a matching backup separately if needed.

@@ -1,11 +1,12 @@
 """Read-only, localhost dashboard. No mutation endpoints."""
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json, sqlite3
 from pathlib import Path
 
 HTML=Path(__file__).with_name('dashboard.html')
 def snapshot(path):
-    with sqlite3.connect(f'file:{Path(path).resolve().as_posix()}?mode=ro',uri=True) as db:
+    with closing(sqlite3.connect(f'file:{Path(path).resolve().as_posix()}?mode=ro',uri=True)) as db:
         db.row_factory=sqlite3.Row
         body=db.execute('SELECT body FROM state WHERE id=1').fetchone()
         if body is None: return {}
@@ -29,7 +30,7 @@ def snapshot(path):
 
 def profile_summary(path):
     """Lightweight selector metadata; avoid fetching journal/log rows for every wallet."""
-    with sqlite3.connect(f'file:{Path(path).resolve().as_posix()}?mode=ro',uri=True) as db:
+    with closing(sqlite3.connect(f'file:{Path(path).resolve().as_posix()}?mode=ro',uri=True)) as db:
         r=db.execute("SELECT json_extract(body, '$.cash'), (SELECT count(*) FROM json_each(body, '$.positions')) FROM state WHERE id=1").fetchone()
         if r is None: return dict(equity=None,positions=None)
         eq=db.execute('SELECT equity FROM equity ORDER BY id DESC LIMIT 1').fetchone()

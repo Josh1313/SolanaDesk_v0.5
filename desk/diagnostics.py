@@ -1,6 +1,7 @@
 """Incremental, read-only paper-journal diagnostics. No order or network APIs."""
 from bisect import bisect_left
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import json
@@ -122,7 +123,7 @@ class Diagnostics:
         zone=ZoneInfo(config.timezone)
         today=datetime.now(timezone.utc).astimezone(zone).date().isoformat()
         session_day=state.get('day') or today
-        with sqlite3.connect(f'file:{path.resolve().as_posix()}?mode=ro',uri=True) as db:
+        with closing(sqlite3.connect(f'file:{path.resolve().as_posix()}?mode=ro',uri=True)) as db:
             db.row_factory=sqlite3.Row
             db.execute('BEGIN')
             for row in db.execute("SELECT id,time,correlation FROM logs WHERE id>? AND agent='SCOUT' AND message LIKE 'Market cycle completed:%' ORDER BY id",(self.logid,)):
