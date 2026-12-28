@@ -4,6 +4,8 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 import json, math, sqlite3, uuid
 
+STRATEGIES = ("adaptive", "trend", "recovery", "momentum", "pullback")
+
 @dataclass(frozen=True)
 class Config:
     initial_cash: float = 1000.0
@@ -46,8 +48,8 @@ class Config:
             raise ValueError('profit_lock must be zero (disabled), null, or a fraction below one')
         if not valid_number(self.hwm_drawdown) or not 0<=self.hwm_drawdown<1:
             raise ValueError('hwm_drawdown must be zero (disabled) or a fraction below one')
-        if self.strategy not in ('momentum','pullback'):
-            raise ValueError('Unsupported strategy; choose momentum or pullback')
+        if self.strategy not in STRATEGIES:
+            raise ValueError('Unsupported strategy')
         if type(self.loss_streak_limit) is not int or not 0<=self.loss_streak_limit<=100:
             raise ValueError('loss_streak_limit must be an integer from zero (disabled) to 100')
         if type(self.cooldown_seconds) is not int or self.cooldown_seconds<10800:
@@ -140,12 +142,44 @@ class Filter:
         if t.liquidity<c.min_liquidity: problems.append('insufficient liquidity')
         return problems
 
+def signal_name(strategy: str, hourly: float) -> str:
+    """Adaptive selects a single hypothesis. Each branch can still reject."""
+    if strategy == 'adaptive':
+        return 'trend' if hourly >= 0 else 'recovery'
+    return strategy
+
+
+def confirmation_failures(t: Tick, signal: str) -> list[str]:
+    """Separate overlapping returns into consecutive 5h, 55m and 5m windows."""
+    h6, h1, m5 = t.momentum_h6, t.momentum_h1, t.momentum_m5
+    if not all(valid_number(r) and r > -100 for r in (h6, h1, m5)):
+        return ['missing or invalid 6h, 1h or 5m return']
+    prior_hours = 100 * (h6 - h1) / (100 + h1)
+    prior_minutes = 100 * (h1 - m5) / (100 + m5)
+    reasons = []
+    if not 2 <= prior_hours <= 40:
+        reasons.append('prior 5h trend outside +2% to +40%')
+    if not 0.5 <= m5 <= 4:
+        reasons.append('last 5m confirmation outside +0.5% to +4%')
+    if signal == 'trend':
+        if not 1 <= prior_minutes <= 10:
+            reasons.append('prior 55m trend outside +1% to +10%')
+    else:
+        if not -8 <= prior_minutes <= -2:
+            reasons.append('prior 55m dip outside -8% to -2%')
+        if h1 >= 0 or h6 <= 0:
+            reasons.append('recovery requires a negative hour and positive 6h return')
+    return reasons
+
+
 class Analyst:
     @staticmethod
     def score(t,c):
         # Predeclared signal hypotheses for comparison, not validated strategies.
         score = t.momentum_h1
         reasons = []
+        if c.strategy in ('adaptive', 'trend', 'recovery'):
+            return score, confirmation_failures(t, signal_name(c.strategy, score))
         if c.strategy=='momentum':
             if not 1 <= score <= 20: reasons.append('outside baseline momentum range (1–20%)')
         else:
@@ -263,6 +297,9 @@ class Desk:
         """)
         columns={column['name'] for column in self.db.execute('PRAGMA table_info(model_calls)')}
         with self.db:
+            # sqlite3 does not implicitly begin a transaction for ALTER TABLE.
+            if not {'kind', 'detail'} <= columns:
+                self.db.execute('BEGIN IMMEDIATE')
             if 'kind' not in columns:
                 self.db.execute("ALTER TABLE model_calls ADD COLUMN kind TEXT NOT NULL DEFAULT 'eligible'")
             if 'detail' not in columns:
@@ -345,11 +382,13 @@ class Desk:
                 self.s['cooldown_until']=deadline.astimezone(timezone.utc).isoformat()
                 self.log(t,'RISK',f'LOSS_STREAK_COOLDOWN: {self.s["loss_streak"]} consecutive net losses; entries paused until {self.s["cooldown_until"]}; exits remain active')
 
-    def close(self,k,t,reason,now):
+    def close(self,k,t,reason,now,*,trigger: Tick | None = None):
+        # A portfolio lock can be triggered by a different asset's observation.
+        event = trigger if trigger is not None else t
         if self.mode=='paper': now=datetime.now(timezone.utc)
         self.s['positions'][k]['exit_pending']=reason
         if not self.fresh(t,now) or t.sellable is not True or t.liquidity<=0:
-            self.log(t,'RISK','Exit pending: stale, unknown sellability or no liquidity; '+reason)
+            self.log(event,'RISK',f'Exit pending for {t.name}: stale, unknown sellability or no liquidity; '+reason)
             return False
         p=self.s['positions'][k]
         cash,fee,slip=Executor.estimate_exit(p,t,self.c)
@@ -357,10 +396,14 @@ class Desk:
         del self.s['positions'][k]
         pnl=cash-p['cost']
         self.db.execute('INSERT INTO trades(time,mint,name,side,cash,fee,slippage,pnl,reason,correlation) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                        (t.time,k,t.name,'SELL',cash,fee,slip,pnl,reason,t.event_id))
-        self.log(t,'EXECUTOR',f'PAPER SELL {t.name}; net P&L {pnl:.2f}; {reason}')
-        self.record_closed_result(t,pnl,now)
+                        (event.time,k,t.name,'SELL',cash,fee,slip,pnl,reason,event.event_id))
+        self.log(event,'EXECUTOR',f'PAPER SELL {t.name}; net P&L {pnl:.2f}; {reason}')
+        self.record_closed_result(event,pnl,now)
         return True
+
+    def _liquidate(self, trigger: Tick) -> None:
+        for mint in list(self.s['positions']):
+            self.close(mint, self.mark(mint), self.s['lock'], trigger.dt, trigger=trigger)
 
     def process(self,t):
         Scout.validate(t)
@@ -405,8 +448,7 @@ class Desk:
                     self.s['lock']=hit
                     self.log(t,'RISK',f'{hit}; entries locked; attempting liquidation')
                 if self.s['lock']:
-                    for k in list(positions):
-                        self.close(k,self.mark(k),self.s['lock'],t.dt)
+                    self._liquidate(t)
                 elif t.mint in positions:
                     reason=Risk.exit_reason(positions[t.mint],t,c) if self.fresh(t,freshness_time) else None
                     if reason:
@@ -419,7 +461,7 @@ class Desk:
                     if hit:
                         self.s['lock']=hit
                         self.log(t,'RISK',f'{hit}; entries locked')
-                        for k in list(positions): self.close(k,self.mark(k),hit,t.dt)
+                        self._liquidate(t)
                 reasons=Filter.reasons(t,c)
                 decision='REJECT' if reasons else 'PASS'
                 self.log(t,'FILTER',decision+': '+('; '.join(reasons) or 'all configured checks passed'))
@@ -441,9 +483,19 @@ class Desk:
                     eq=self.equity()
                     exposure=sum(p['qty']*self.mark(k).price/c.usd_per_unit for k,p in positions.items())
                     budget=min(eq*c.position_fraction,max(0,eq*c.total_fraction-exposure),self.s['cash'])
-                    if self.mode=='paper' and t.evidence and isinstance(t.evidence.get('quote_input_usdc_raw'),int):
+                    if t.source=='GeckoTerminal/market-paper-v2' and t.evidence and type(t.evidence.get('quote_input_usdc_raw')) is int:
                         budget=min(budget,t.evidence['quote_input_usdc_raw']/1e6/c.usd_per_unit)
                     if budget<1: reasons.append('allocation limit or insufficient cash')
+                    preview = None
+                    # A cheap quote can still be uneconomic once fixed fees are included.
+                    if not reasons and c.strategy in ('adaptive', 'trend', 'recovery'):
+                        preview = Executor.buy(budget, t, c)
+                        if not preview:
+                            reasons.append('entry quote or impact outside limits')
+                        else:
+                            proceeds = Executor.estimate_exit(preview, t, c)[0]
+                            if proceeds < budget * (1 - c.stop_loss / 2):
+                                reasons.append('estimated round-trip costs exceed half the stop distance')
                     if not reasons and c.llm_provider!='none':
                         from .model import review
                         calls=self.db.execute('SELECT COUNT(*) FROM model_calls WHERE day=?',(day,)).fetchone()[0]
@@ -455,13 +507,17 @@ class Desk:
                             self.log(t,'ANALYST',f'{c.llm_provider}/{c.llm_model}: {verdict}')
                             if verdict!='ALLOW': reasons.append('model gate: '+verdict)
                     if not self.entry_allowed() and not reasons: reasons.append('new entries paused by operator')
-                    if self.mode=='paper' and not reasons and not self.fresh(t,datetime.now(timezone.utc)):
-                        reasons.append('quote became stale during review')
+                    if self.mode == 'paper' and not reasons:
+                        decision_time = self.risk_now(t)
+                        if not self.fresh(t, decision_time):
+                            reasons.append('quote became stale during review')
+                        if self.valuation_stale(decision_time):
+                            reasons.append('open position became stale during review')
                     if reasons:
                         decision='REJECT'
                         self.log(t,'RISK','; '.join(reasons))
                     else:
-                        p=Executor.buy(budget,t,c)
+                        p = preview or Executor.buy(budget, t, c)
                         if not p:
                             decision='REJECT'; reasons=['estimated entry impact exceeds limit']
                             self.log(t,'RISK',reasons[0])
@@ -474,7 +530,7 @@ class Desk:
                                 positions[t.mint]=p
                                 self.s['cash']-=p['cost']
                                 self.db.execute('INSERT INTO trades(time,mint,name,side,cash,fee,slippage,pnl,reason,correlation) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                                    (t.time,t.mint,t.name,'BUY',-p['cost'],p['fee'],p['slippage'],None,c.strategy+'; all gates passed',t.event_id))
+                                    (t.time,t.mint,t.name,'BUY',-p['cost'],p['fee'],p['slippage'],None,signal_name(c.strategy, score)+'; all gates passed',t.event_id))
                                 self.log(t,'EXECUTOR',f'PAPER BUY {t.name}; debit {p["cost"]:.2f}')
                                 decision='PAPER BUY'
                 self.db.execute('INSERT OR REPLACE INTO candidates VALUES(?,?,?,?,?,?,?,?,?)',
@@ -485,7 +541,7 @@ class Desk:
                 if hit and not self.s['lock']:
                     self.s['lock']=hit
                     self.log(t,'RISK',hit+' after execution')
-                    for k in list(positions): self.close(k,self.mark(k),hit,t.dt)
+                    self._liquidate(t)
                     eq=self.equity()
                 self.threshold(t)
                 dd=max(0,1-eq/self.s['peak'])

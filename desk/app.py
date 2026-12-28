@@ -1,15 +1,17 @@
 """Local interactive demo-wallet controller. No funded-wallet access or real execution."""
 import argparse, json, math, secrets, threading, time, uuid, webbrowser, re, hmac, sqlite3
 from pathlib import Path
+import sys
+import traceback
 from dataclasses import asdict,replace
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse
-from .core import Config,Desk,Logger,Tick,Filter
+from .core import Config,Desk,Logger,Tick,Filter,STRATEGIES
 from .fx import reference
 from .locking import acquire
-from .market import paper_cycle
+from .market import MarketUnavailable, paper_cycle
 from .fixtures import ticks
 from .model import review,review_shadow
 from .diagnostics import Diagnostics
@@ -24,7 +26,7 @@ def paper_settings(body,config):
     # Explicit whitelist: frontend cannot mutate capital, FX, safety gates or daily loss.
     changes={}
     if 'strategy' in body:
-        if body['strategy'] not in ('momentum','pullback'):raise ValueError('Unknown paper strategy.')
+        if body['strategy'] not in STRATEGIES:raise ValueError('Unknown paper strategy.')
         changes['strategy']=body['strategy']
     for field in ('profit_lock','hwm_drawdown'):
         if field in body:
@@ -53,6 +55,22 @@ def atomic_json(path,body):
     temp=path.with_suffix('.tmp')
     temp.write_text(json.dumps(body,indent=2),encoding='utf-8')
     temp.replace(path)
+
+def log_engine_failure(root: Path, exc: Exception) -> None:
+    """Keep frame locations without exception text, source lines or locals."""
+    frames = [
+        f"{frame.f_globals.get('__name__')}.{frame.f_code.co_qualname}:{line}"
+        for frame, line in traceback.walk_tb(exc.__traceback__)
+    ]
+    record = f"{now()} ERROR {type(exc).__name__} engine stopped {' -> '.join(frames)}"
+    try:
+        directory = root / 'logs'
+        directory.mkdir(exist_ok=True)
+        with (directory / 'logger.txt').open('a', encoding='utf-8') as stream:
+            print(record, file=stream)
+    except OSError:
+        print(record, file=sys.stderr)
+
 
 class Controller:
     def __init__(self,root,cycle=paper_cycle,fx=reference,training_delay=1.2):
@@ -297,9 +315,9 @@ class Controller:
                             with d.db: Logger.event(d.db,now(),'SCOUT',f'Market cycle completed: {observed} observations; simulated orders only',scan_id)
                             self.last_error=None
                             self.last_cycle=now();self.cycle_count+=1;self.cycle_observations=observed
-                    except Exception as exc:
+                    except MarketUnavailable as exc:
                         self.last_error='Market cycle unavailable ('+type(exc).__name__+'); no data fabricated.'
-                        if hasattr(exc,'health'):self.last_feed_health=exc.health
+                        self.last_feed_health=exc.health
                         with d.db: Logger.event(d.db,now(),'SCOUT',self.last_error)
                     if self.stop_event.is_set():break
                     self.phase='WAITING FOR NEXT SCAN' if not self.last_error else 'RETRY WAIT'
@@ -307,7 +325,8 @@ class Controller:
                     self.stop_event.wait(60)
         except Exception as exc:
             self.phase='ERROR'
-            self.last_error='Engine could not continue ('+type(exc).__name__+'). Check wallet and connectivity.'
+            self.last_error='Engine stopped ('+type(exc).__name__+'). Monitoring stopped. Check the engine log before restarting.'
+            log_engine_failure(self.root, exc)
         finally:
             if d: d.db.close()
             if writer: writer.close()

@@ -1,6 +1,7 @@
 """Optional, bounded advisory model. Never provides wallet access or order authority."""
 import json, os
 from urllib.request import Request, urlopen
+from .core import signal_name
 
 PROVIDERS={
     'openai':('https://api.openai.com/v1/chat/completions','OPENAI_API_KEY','max_completion_tokens'),
@@ -9,8 +10,8 @@ PROVIDERS={
 SYSTEM=("You are a conservative paper-trading research reviewer. "
         "Only evaluate the numerical snapshot. No tools, orders, financial instructions, "
         "token names or external context. Return exactly JSON {\"decision\":\"ALLOW\"} "
-        "or {\"decision\":\"VETO\"}. Evaluate the selected paper hypothesis (momentum or pullback), not a universal entry rule. " 
-        "A negative hourly return may be expected in a pullback; assess the optional five-minute and six-hour context. Veto if evidence is weak. "
+        "or {\"decision\":\"VETO\"}. Evaluate the selected paper hypothesis. Trend seeks sustained gains, recovery seeks a rebound after a dip. "
+        "A negative hourly return may be expected in a pullback or recovery; assess the optional five-minute and six-hour context. Veto if evidence is weak. "
         "ALLOW merely allows a deterministic simulator to consider a candidate.")
 
 SHADOW_SYSTEM=("You are a diagnostic reviewer of a rejected PAPER research snapshot. "
@@ -23,7 +24,7 @@ def _request(t,c,api_key=None,shadow=False):
     key=api_key if api_key is not None else os.environ.get(key_name)
     if not key: return None,'MISSING_KEY'
     # Do not transmit token names, account balances, private keys or wallet addresses.
-    evidence={'volume_h1_usd':t.volume_h1,'liquidity_usd':t.liquidity,
+    evidence={'signal':signal_name(c.strategy,t.momentum_h1),'volume_h1_usd':t.volume_h1,'liquidity_usd':t.liquidity,
               'strategy':c.strategy,'momentum_h1_percent':t.momentum_h1,
               'momentum_m5_percent':t.momentum_m5,'momentum_h6_percent':t.momentum_h6,
               'holder_fraction':t.holder_fraction,

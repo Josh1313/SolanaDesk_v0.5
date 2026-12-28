@@ -8,6 +8,7 @@ from datetime import datetime,timezone,timedelta
 from dataclasses import replace
 from zoneinfo import ZoneInfo
 from desk.app import Controller,make_handler
+from desk.market import MarketUnavailable
 from desk.core import Desk,Config,Tick
 from desk.model import review as model_review,review_shadow as model_shadow_review
 
@@ -58,6 +59,44 @@ class AppTest(unittest.TestCase):
         self.assertEqual(other['data']['trade_totals']['closed'],0)
         self.data('/api/wallet/select',{'id':state['selected']['id']})
         self.assertEqual(self.data('/api/status')['data']['trade_totals']['closed'],3)
+    def test_unexpected_journal_failure_stops_engine(self):
+        self.create('Market', 'paper')
+        self.c.cycle = lambda *args: iter([object()])
+        with patch.object(Desk, 'process', side_effect=sqlite3.DatabaseError('private detail')):
+            self.c.start()
+            self.c.thread.join(timeout=1)
+        status = self.c.status()
+        self.assertEqual(status['phase'], 'ERROR')
+        self.assertFalse(status['active'])
+        self.assertIsNone(status['next_cycle'])
+        log = (Path(self.temp.name)/'logs'/'logger.txt').read_text()
+        self.assertIn('DatabaseError', log)
+        self.assertIn('Controller._worker', log)
+        self.assertNotIn('private detail', log + json.dumps(status))
+
+    def test_feed_outage_keeps_retry_schedule(self):
+        self.create('Market', 'paper')
+        health = {'new': {'status': 'unavailable'}}
+        def outage(*args):
+            raise MarketUnavailable(health)
+        self.c.cycle = outage
+        self.c.start()
+        for _ in range(100):
+            status = self.c.status()
+            if status['next_cycle'] or not status['active']:
+                break
+            time.sleep(.01)
+        self.assertEqual(status['phase'], 'RETRY WAIT')
+        self.assertIsNotNone(status['next_cycle'])
+        self.assertEqual(status['data']['latest_feed_health'], health)
+
+    def test_new_market_strategies_are_selectable(self):
+        for strategy in ('trend', 'recovery', 'adaptive'):
+            state = self.data('/api/wallet/create', dict(name=strategy, mode='paper',
+                                                         capital=200, strategy=strategy))
+            self.assertEqual(state['selected']['config']['strategy'], strategy)
+            self.assertFalse(state['active'])
+
     def test_controls(self):
         self.create('Market','paper');self.data('/api/engine/start',{})
         self.assertTrue(self.data('/api/engine/pause',{})['paused'])
@@ -150,6 +189,14 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.data('/api/status')['data']['model_usage']['total'],2)
         self.assertFalse(self.data('/api/wallet/settings',{'shadow_enabled':False})['selected']['shadow_enabled'])
         self.assertFalse(self.data('/api/status')['settings_editable'])
+
+    def test_status_during_incomplete_legacy_migration(self):
+        state = self.create('Legacy', 'paper')
+        path = self.c._db(state['selected']['id'])
+        with sqlite3.connect(path) as db:
+            db.execute('DROP TABLE model_calls')
+            db.execute('CREATE TABLE model_calls (id INTEGER PRIMARY KEY, day TEXT, time TEXT, correlation TEXT, decision TEXT, kind TEXT)')
+        self.assertEqual(self.data('/api/status')['data']['shadow_reviews'], [])
 
     def test_legacy_config_and_telemetry_migration(self):
         state=self.create('Legacy','paper');ident=state['selected']['id']

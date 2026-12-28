@@ -23,7 +23,7 @@
   "llm_provider": "none",
   "llm_model": "",
   "llm_daily_calls": 10,
-  "strategy": "momentum",
+  "strategy": "adaptive",
   "hwm_drawdown": 0.0,
   "loss_streak_limit": 0,
   "cooldown_seconds": 10800

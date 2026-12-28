@@ -1,5 +1,9 @@
 # Interactive setup guide — v0.5
 
+## Simultaneous market comparison
+
+Double-click **Compare.cmd** for the three-strategy public market runner. It prints current scan counts and separate simulated portfolios. Use **Start.cmd** for the single-wallet browser UI. See README.md for storage, network requirements and restart instructions.
+
 ## 1. Open the desk
 
 Extract the complete folder and double-click **Start.cmd**. Python 3.11+ is required; the launcher creates a local virtual environment and installs required timezone data if missing. It opens the local browser interface automatically. If that fails, open the exact URL printed in the launcher. Keep the computer awake and the launcher open while monitoring.
@@ -12,7 +16,7 @@ Click **+ New demo wallet**:
 
 - Name and virtual EUR capital (default 200 EUR).
 - Account mode: Market Paper for current public market data, Practice for a fictional sample. Real Money / LIVE is not implemented.
-- Entry strategy: Momentum (+1% to +20% hourly) or experimental Pullback (−10% to −2% hourly, positive 6-hour change, positive 5-minute rebound). Missing features block entry.
+- Entry strategy: Adaptive selects between Confirmed trend and Dip recovery. You can also run each separately. Legacy Momentum and Pullback remain available. Missing multi-window data blocks the new entries.
 - Daily profit protection: fixed +25% cap, 5% trailing drawdown from daily net-liquidation high-water mark, or off. The separate −3% daily loss lock, price stop, position trailing and exposure limits remain on. Equity trailing is not the price-based trailing stop.
 - Optional cooldown after three consecutive net losing closes: three hours of no new entries; risk exits continue.
 - Analyst provider: deterministic baseline (no key, free) or optional OpenAI/DeepSeek. Practice is deterministic.

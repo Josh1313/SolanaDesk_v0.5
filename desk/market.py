@@ -94,7 +94,9 @@ def get(url, payload=None, headers=None):
 
 def optional_pct(a,field):
     try:
-        value=float(a['price_change_percentage'][field])
+        raw = a['price_change_percentage'][field]
+        if isinstance(raw, bool): return None
+        value=float(raw)
         return value if math.isfinite(value) else None
     except (ValueError,TypeError,KeyError): return None
 
@@ -105,9 +107,11 @@ def tick(row, source='GeckoTerminal/public-discovery'):
     pool=a['address']
     if not ('raydium' in dex.lower() or 'pump' in dex.lower()) or not BASE58.fullmatch(mint) or not BASE58.fullmatch(pool):
         return None
+    hourly = optional_pct(a, 'h1')
+    if hourly is None: return None
     t=Tick(str(uuid.uuid4()),datetime.now(timezone.utc).isoformat(),mint,a['name'],dex,
            float(a['base_token_price_usd']),float(a['reserve_in_usd']),
-           float(a['volume_usd']['h1']),float(a['price_change_percentage']['h1']),
+           float(a['volume_usd']['h1']),hourly,
            None,None,None,None,None,source,None,pool,
            momentum_m5=optional_pct(a,'m5'),momentum_h6=optional_pct(a,'h6'))
     if not all(math.isfinite(x) for x in (t.price,t.liquidity,t.volume_h1,t.momentum_h1)) or t.price<=0 or t.liquidity<0 or t.volume_h1<0:

@@ -2,7 +2,7 @@ import argparse, json, time, sys
 from dataclasses import replace,asdict
 from datetime import datetime,timezone
 from pathlib import Path
-from .core import Desk,Tick,Logger,Config
+from .core import Desk,Tick,Logger,Config,STRATEGIES
 from .fixtures import ticks
 from .market import fetch,paper_cycle
 
@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--mode',choices=['replay','scan','paper'],default='replay')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--dashboard',action='store_true',help='Open dashboard and serve locally while polling')
+    parser.add_argument('--strategy', choices=STRATEGIES, help='Entry rule for a new journal')
     parser.add_argument('--capital',type=float)
     parser.add_argument('--llm',choices=['none','openai','deepseek'],default='none')
     parser.add_argument('--model',default='')
@@ -30,7 +31,7 @@ def main():
         if not args.config: parser.error('Specify --config with a new filename')
         from .fx import reference
         rate,day=reference()
-        config=Config(initial_cash=args.capital or 50,currency='EUR',usd_per_unit=rate,fx_date=day,
+        config=Config(strategy=args.strategy or "adaptive",initial_cash=args.capital or 50,currency='EUR',usd_per_unit=rate,fx_date=day,
                       llm_provider=args.llm,llm_model=args.model,llm_daily_calls=args.model_calls)
         with open(args.config,'x',encoding='utf-8') as f: json.dump(asdict(config),f,indent=2)
         print(f'Created paper configuration: EUR {config.initial_cash:.2f}; fixed ECB USD/EUR={rate} ({day})')
@@ -42,6 +43,7 @@ def main():
         serve(path,args.port)
         return
     config=Config(**json.loads(Path(args.config).read_text(encoding='utf-8'))) if args.config else Config()
+    if args.strategy: config=replace(config,strategy=args.strategy)
     if args.capital is not None: config=replace(config,initial_cash=args.capital)
     if args.command in ('demo','replay','scan','paper'):
         from .locking import acquire

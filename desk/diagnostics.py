@@ -179,7 +179,7 @@ class Diagnostics:
             usage['shadow_limit']=min(3,max(0,usage['limit']-1))
             usage['day']=today
             reviews=[]
-            if 'kind' in kinds:
+            if {'kind', 'detail'} <= kinds:
                 for row in db.execute("SELECT time,decision,detail FROM model_calls WHERE kind='shadow' ORDER BY id DESC LIMIT 20"):
                     reviews.append(dict(row))
             # Keep recent days only; timestamp order ensures finished earlier sessions won't recur.

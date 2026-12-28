@@ -51,6 +51,50 @@ class PaperTest(unittest.TestCase):
                 r.assert_not_called()
             self.assertFalse(d.s['positions'])
             d.db.close()
+    def test_liquidation_uses_trigger_time_and_each_assets_own_price(self):
+        now = datetime.now(timezone.utc)
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        with patch('desk.core.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
+            d = Desk(Path(tmp)/'p.db', self.config(), mode='paper')
+            self.addCleanup(d.db.close)
+            first = self.tick(time=(now - timedelta(seconds=30)).isoformat())
+            d.process(first)
+            expected = Executor.estimate_exit(d.s['positions']['mint'], first, d.c)[0]
+            d.process(self.tick(event_id='b', mint='other', time=(now - timedelta(seconds=15)).isoformat()))
+            trigger = self.tick(event_id='c', mint='other', price=.4, time=now.isoformat())
+            d.process(trigger)
+            self.assertEqual(d.s['lock'], 'DAILY_LOSS_LIMIT')
+            sells = d.db.execute("SELECT * FROM trades WHERE side='SELL'").fetchall()
+            self.assertEqual({row['mint'] for row in sells}, {'mint', 'other'})
+            for row in sells:
+                self.assertEqual((row['time'], row['correlation']), (trigger.time, trigger.event_id))
+                if row['mint'] == 'mint':
+                    self.assertAlmostEqual(row['cash'], expected)
+
+    def test_held_mark_expires_during_model_review(self):
+        start = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
+        config = self.config(llm_provider='openai', llm_model='test', stale_seconds=180)
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        with patch('desk.core.datetime', wraps=datetime) as clock:
+            d = Desk(Path(tmp)/'p.db', config, mode='paper')
+            self.addCleanup(d.db.close)
+            clock.now.return_value = start
+            with patch('desk.model.review', return_value='ALLOW'):
+                d.process(self.tick(time=(start - timedelta(seconds=179)).isoformat()))
+            cash = d.s['cash']
+
+            def slow_review(*args, **kwargs):
+                clock.now.return_value = start + timedelta(seconds=3)
+                return 'ALLOW'
+
+            with patch('desk.model.review', side_effect=slow_review) as review_mock:
+                d.process(self.tick(event_id='b', mint='other', time=start.isoformat()))
+                review_mock.assert_called_once()
+            self.assertEqual(set(d.s['positions']), {'mint'})
+            self.assertEqual(d.s['cash'], cash)
+            self.assertTrue(d.s['equity_stale'])
+
     def test_stale_market_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             d=Desk(Path(tmp)/'p.db',self.config(),mode='paper')
