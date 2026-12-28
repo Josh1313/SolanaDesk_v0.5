@@ -1,0 +1,10 @@
+{
+  "C001": {
+    "strategies": [
+      "S003",
+      "S004",
+      "S005"
+    ],
+    "shared_completed_scans": null
+  }
+}

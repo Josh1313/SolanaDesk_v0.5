@@ -1,3 +1,5 @@
+> **Rama de investigación** · [Catálogo de estrategias, versiones, ramas y comparaciones](research/README.md). Para ejecutar el motor usa la rama de desarrollo aprobada.
+
 # Solana Autonomous Desk v0.5
 
 **Interactive market-paper research workstation with an optional read-only Phantom monitor.** Every order and position in the desk is simulated. Live data does not mean live execution. No current strategy has demonstrated a profitable edge. MoneyFramework and previous desk releases remain separate.
