@@ -1,0 +1,2 @@
+# Windows requires IANA timezone data for Europe/Madrid.
+tzdata==2026.6
