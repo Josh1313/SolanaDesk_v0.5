@@ -2,7 +2,7 @@
 
 ## Simultaneous market comparison
 
-Double-click **Compare.cmd** for the three-strategy public market runner. It prints current scan counts and separate simulated portfolios. Use **Start.cmd** for the single-wallet browser UI. See README.md for storage, network requirements and restart instructions.
+Use **Start.cmd** for both modes. Click **Compare 3 strategies** in the browser with the current engine stopped. Choose a portfolio card for details. Pause and resume affect all portfolios. Choose **Stop all three** and **Back to wallets** to return. Comparison uses the existing parallel journals and clears any loaded provider key. See README.md for storage and network requirements.
 
 ## 1. Open the desk
 

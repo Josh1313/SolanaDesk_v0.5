@@ -4,13 +4,11 @@
 
 ## Compare three strategies on current public data
 
-Double-click **Compare.cmd** on Windows. The console shows the latest scan and writes results to `%LOCALAPPDATA%\SolanaAutonomousDesk\parallel\latest.json`. On Linux from the repository root after installing dependencies:
+Open **Start.cmd** on Windows and click **Compare 3 strategies** on the dashboard. Stop any running engine first. Select a strategy card to inspect its chart, positions, orders, risk and logs. The shared screen shows how many candidates passed and lists overlapping rejection reasons. Pause and resume apply to all three portfolios. Click **Stop all three**, then **Back to wallets** to return to the original wallet. Switching into comparison clears a loaded model key.
 
-```sh
-.venv/bin/python -m desk.parallel --root data/parallel --cycles 0
-```
+The dashboard reuses the comparison journals in `%LOCALAPPDATA%\SolanaAutonomousDesk\parallel` and updates `latest.json` after each scan. Close any old console runner before starting. On Linux, launch the browser app using the development instructions below and use the same dashboard button. For automated collection, the optional terminal command is `python -m desk.parallel --root data/parallel --cycles 0` (omit `--cycles 0` for one scan).
 
-Omit `--cycles 0` for one scan. The runner obtains the ECB reference on first startup and freezes it in `settings.json`. Each strategy starts with its own EUR 200 simulated balance (override with `--capital` on first startup). The runner needs www.ecb.europa.eu, api.geckoterminal.com, api.mainnet-beta.solana.com and api.jup.ag. It never substitutes generated observations. No wallet, signer or model key is needed.
+The runner obtains the ECB reference on first startup and freezes it in `settings.json`. Each strategy starts with its own EUR 200 simulated balance (override with `--capital` on first startup). The runner needs www.ecb.europa.eu, api.geckoterminal.com, api.mainnet-beta.solana.com and api.jup.ag. It never substitutes generated observations. No wallet, signer or model key is needed.
 
 One Adaptive discovery scan covers both entry branches. Each ledger checks its own risk, quote costs and signal. Held tokens use separate exit probes by pool and quantity, shared only for identical holdings. A ledger skips fresh entry candidates for mints it held at scan start. All three journal files persist independently. Allow 60 seconds between completed scans. Ctrl+C stops monitoring and leaves simulated positions open. Relaunch with the same directory to resume, or use a fresh directory for a new experiment. Check the timestamp before reading the last report after an interruption.
 

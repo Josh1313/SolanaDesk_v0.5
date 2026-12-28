@@ -97,6 +97,33 @@ class AppTest(unittest.TestCase):
             self.assertEqual(state['selected']['config']['strategy'], strategy)
             self.assertFalse(state['active'])
 
+    def test_comparison_controls_and_return_to_original_wallet(self):
+        original = self.create('Original', 'paper')['selected']['id']
+        with patch('desk.parallel.reference', return_value=(1.1, 'test')), patch(
+                'desk.parallel.scan', return_value=dict(discovered=46, eligible_for_checks=0,
+                                                       numeric_failures={'insufficient liquidity': 12})):
+            self.assertEqual(self.req('/api/comparison/start', {}, token=False)[0], 403)
+            self.data('/api/comparison/start', {})
+            for _ in range(100):
+                status = self.data('/api/status')
+                if status['cycles']:
+                    break
+                time.sleep(.01)
+            self.assertEqual(status['comparison']['discovered'], 46)
+            self.assertEqual(len(status['wallets']), 3)
+            self.assertEqual(self.data('/api/report')['numeric_failures']['insufficient liquidity'], 12)
+            self.assertEqual(self.data('/api/wallet/select', {'id':'trend'})['selected']['id'], 'trend')
+            self.assertEqual(self.req('/api/wallet/settings', {'strategy':'momentum'})[0], 400)
+            self.assertTrue(self.data('/api/engine/pause', {})['paused'])
+            self.assertFalse(self.data('/api/engine/resume', {})['paused'])
+            self.assertEqual(self.req('/api/comparison/leave', {})[0], 400)
+            self.assertEqual(self.req('/api/engine/stop', {})[0], 400)
+            self.data('/api/engine/stop', {'ack':True})
+            self.c.thread.join(timeout=3)
+            state = self.data('/api/comparison/leave', {})
+            self.assertEqual(state['selected']['id'], original)
+            self.assertEqual(state['data']['observation_count'], 0)
+
     def test_controls(self):
         self.create('Market','paper');self.data('/api/engine/start',{})
         self.assertTrue(self.data('/api/engine/pause',{})['paused'])

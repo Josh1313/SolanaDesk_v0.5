@@ -3,13 +3,13 @@ import argparse
 import json
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .app import log_engine_failure
-from .core import Config, Desk
+
+from .core import Config, Desk, Logger
 from .fx import reference
 from .locking import acquire
 from .market import MarketUnavailable, enrich, paper_cycle
@@ -38,9 +38,12 @@ def scan(desks: dict[str, Desk]) -> dict:
             owner.process(observation)
 
     counts = dict(discovered=0, eligible_for_checks=0, enriched=0, provider_errors=0, quoted=0)
+    scan_id = None
     for observation in paper_cycle(desks['adaptive'].c, {}, {}):
         evidence = observation.evidence or {}
         if evidence.get('stage') == 'discovery':
+            scan_id = evidence.get('scan_id')
+            counts['numeric_failures'] = evidence.get('scan_summary', {}).get('numeric_failures', {})
             counts['discovered'] += 1
             counts['eligible_for_checks'] += int(evidence.get('numeric_pass') is True)
             counts['feed_health'] = evidence.get('feed_health', {})
@@ -53,6 +56,10 @@ def scan(desks: dict[str, Desk]) -> dict:
             # Never overwrite a held mark with a discovery price or reenter this scan.
             if observation.mint not in held[name]:
                 desk.process(observation)
+    if scan_id:
+        for desk in desks.values():
+            with desk.db:
+                Logger.event(desk.db, datetime.now(timezone.utc).isoformat(), 'SCOUT', 'Market cycle completed: shared scan', scan_id)
     return counts
 
 
@@ -91,6 +98,37 @@ def report(desks: dict[str, Desk], counts: dict, status: str) -> dict:
     return result
 
 
+@contextmanager
+def portfolios(root: Path, capital: float | None = None):
+    """Own all three writer locks and connections for the duration of a run."""
+    root.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        stack.enter_context(acquire(root / 'comparison'))
+        config = settings(root, capital)
+        desks = {}
+        for name in RULES:
+            path = root / f'{name}.sqlite'
+            stack.enter_context(acquire(path))
+            desk = Desk(path, replace(config, strategy=name), mode='paper')
+            stack.callback(desk.db.close)
+            desks[name] = desk
+        yield desks
+
+
+def run_cycle(root: Path, desks: dict[str, Desk]) -> dict:
+    try:
+        counts = scan(desks)
+        status = 'ok' if counts['discovered'] else 'no target pools'
+    except MarketUnavailable as exc:
+        counts = dict(feed_health=exc.health)
+        status = 'market unavailable'
+    summary = report(desks, counts, status)
+    temp = root / 'latest.json.tmp'
+    temp.write_text(json.dumps(summary, allow_nan=False, indent=2), encoding='utf-8')
+    temp.replace(root / 'latest.json')
+    return summary
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path('data/parallel'))
@@ -102,37 +140,20 @@ def main() -> int:
     root = args.root
     root.mkdir(parents=True, exist_ok=True)
     try:
-        with ExitStack() as stack:
-            stack.enter_context(acquire(root / 'comparison'))
-            config = settings(root, args.capital)
-            desks = {}
-            for name in RULES:
-                path = root / f'{name}.sqlite'
-                stack.enter_context(acquire(path))
-                desk = Desk(path, replace(config, strategy=name), mode='paper')
-                stack.callback(desk.db.close)
-                desks[name] = desk
+        with portfolios(root, args.capital) as desks:
             cycle = 0
             while True:
-                try:
-                    counts = scan(desks)
-                    status = 'ok' if counts['discovered'] else 'no target pools'
-                except MarketUnavailable as exc:
-                    counts = dict(feed_health=exc.health)
-                    status = 'market unavailable'
-                output = json.dumps(report(desks, counts, status), allow_nan=False, indent=2)
-                temp = root / 'latest.json.tmp'
-                temp.write_text(output, encoding='utf-8')
-                temp.replace(root / 'latest.json')
-                print(output, flush=True)
+                summary = run_cycle(root, desks)
+                print(json.dumps(summary, indent=2), flush=True)
                 cycle += 1
                 if cycle == args.cycles:
-                    return 0 if status == 'ok' else 2
+                    return 0 if summary['status'] == 'ok' else 2
                 time.sleep(60)
     except KeyboardInterrupt:
         print('Monitoring stopped. Paper positions remain in their journals.', file=sys.stderr)
         return 130
     except Exception as exc:
+        from .app import log_engine_failure
         log_engine_failure(root, exc)
         print(f'Comparison stopped ({type(exc).__name__}). Check settings, ECB access and logs/logger.txt.', file=sys.stderr)
         return 1

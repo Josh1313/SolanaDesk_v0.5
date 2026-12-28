@@ -1,6 +1,6 @@
 # Developer handoff — v0.5
 
-This research desk remains **paper-only**. The Windows application has one launcher, `Start.cmd`; select Market Paper or fictional Practice in the local UI. Phantom is a completely separate public-address monitor; no signing, transaction submission, live order endpoint or wallet secret exists in the project.
+This research desk remains **paper-only**. The Windows application has one launcher, `Start.cmd`; select Market Paper, Compare 3 strategies, or fictional Practice in the local UI. Keep comparison on the same dashboard with shared engine controls and separate journals. Phantom is a completely separate public-address monitor; no signing, transaction submission, live order endpoint or wallet secret exists in the project.
 
 ## Evidence from the v0.4 pilot
 

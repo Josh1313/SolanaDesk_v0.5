@@ -11,12 +11,27 @@ main{max-width:1550px;margin:auto;padding:21px 24px 40px;display:grid;gap:14px}.
 dialog{max-height:92vh;overflow-y:auto;background:var(--panel);color:var(--text);border:1px solid #47607a;border-radius:14px;max-width:min(580px,95vw);width:100%;padding:23px;box-shadow:0 20px 70px #0009}dialog::backdrop{background:#0009}dialog h2{font-size:21px;margin:0}dialog p{font-size:12px;color:var(--muted)}.dialog-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.help{font-size:11px;color:var(--muted);margin:4px 0 0}.checkline{display:flex;align-items:flex-start;gap:8px;color:var(--text);font-size:13px;font-weight:600}.checkline input{width:auto;margin:3px 0;accent-color:var(--green)}#funnelDetail{gap:7px}#funnelDetail span{background:#243244;border:1px solid #344964;border-radius:6px;padding:5px 8px;font-size:12px;color:#bdcfe2}.divider{height:1px;background:var(--line);margin:13px 0}
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(3,1fr)}.lower,.grid{grid-template-columns:1fr}.hero{grid-template-columns:1fr}.steps{justify-content:flex-start}}
 @media(max-width:650px){#metrics{grid-template-columns:repeat(2,1fr)}header{padding:12px}main{padding:12px}.agents{grid-template-columns:repeat(3,1fr)}.metrics{grid-template-columns:repeat(2,1fr)}.status{grid-template-columns:1fr 1fr}.fields{grid-template-columns:1fr}.hero h2{font-size:20px}#clock{margin-left:0}.modes{grid-template-columns:1fr}}
+#comparisonCards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+#comparisonCards button{text-align:left;padding:16px;background:#101a25;display:grid;gap:7px}
+#comparisonCards button[aria-pressed=true]{border-color:var(--green);background:#14312e}
+#comparisonCards strong{font-size:24px;font-variant-numeric:tabular-nums}
+#comparisonCards button:hover{border-color:var(--blue)}
+@media(max-width:700px){#comparisonCards{grid-template-columns:1fr}}
 </style></head>
 <body>
 <header><span class="brand">S</span><h1>Solana Autonomous Desk</h1><span class="tag green">V0.5 · PAPER ONLY</span><span class="tag" id="engineBadge"><i class="dot"></i><span id="engineText">CONNECTING</span></span><span class="tag" id="feedBadge">DATA: WAITING</span><span id="clock">Connecting to local engine…</span></header>
 <main>
-<section class="card hero" id="welcome"><div><div class="eyebrow">Your trading laboratory</div><h2>Start with a demo wallet.</h2><p>Live Solana market observations. Autonomous simulated orders. No real funds or wallet credentials.</p></div><div class="steps"><span class="step">1 · Create demo wallet</span><span class="step">2 · Choose analyst</span><span class="step">3 · Start engine</span><button id="tryPractice" class="secondary">Try fictional practice</button></div></section>
+<section class="card hero" id="welcome"><div><div class="eyebrow">Your trading laboratory</div><h2>Start with a demo wallet.</h2><p>Live Solana market observations. Autonomous simulated orders. No real funds or wallet credentials.</p></div><div class="steps"><span class="step">1 · Create demo wallet</span><span class="step">2 · Choose analyst</span><span class="step">3 · Start engine</span><button id="compare" class="primary">Compare 3 strategies</button><button id="tryPractice" class="secondary">Try fictional practice</button></div></section>
 <div class="notice bad hidden" role="alert" id="alert"></div><div class="notice hidden" role="status" id="toast"></div>
+<section id="comparison" class="card hidden">
+<div class="split"><div><div class="eyebrow">Market paper · shared Solana scan</div>
+<h2>Strategy comparison</h2></div><button id="leaveComparison">Back to wallets</button></div>
+<div class="small" id="comparisonTime"></div>
+<div id="comparisonCards"></div>
+<div class="row" id="comparisonCounts"></div>
+<div class="notice" id="comparisonNote" role="status"></div>
+<div class="pill-list" id="comparisonReasons"></div>
+</section>
 <div class="grid">
 <section class="card" aria-labelledby="walletTitle"><div class="split"><div><h2 class="section-title" id="walletTitle">Demo wallet &amp; execution mode</h2><div class="big" id="walletName">No wallet selected</div><div class="small" id="walletCaption">Create a virtual account to begin</div></div><div class="actions"><button id="editSettings" class="secondary">Paper settings</button><button id="newWallet" class="secondary">+ New demo wallet</button></div></div>
 <div class="row spacing"><div class="grow"><label for="walletSelect">Select wallet</label><select id="walletSelect"><option value="">No wallets yet</option></select></div><span class="tag green">VIRTUAL FUNDS · SIMULATED ORDERS</span></div>
@@ -127,6 +142,54 @@ text('candidateCount',(d.observation_count??0)+' recorded observations');
 text('whyNoTrade',!p?'Create a demo wallet and start the engine.':!candidates.length?'Waiting for the first observations.':!tt.closed&&!Object.keys(pos).length&&!d.trades?.length?'No paper orders yet. Only eligible candidates can reach the execution analyst; optional Shadow Analyst is diagnostic only. Waiting is a valid action; no gates are bypassed.':rejects.length+' of '+candidates.length+' latest visible candidate decisions are rejected. Risk gates remain enabled.');
 table('candidates',candidates.map(x=>[x.name,x.dex,money(x.volume_h1,'USD'),x.decision,x.reason||'All gates passed']),'No market observations yet.',5);
 $('risk').replaceChildren(...[['Entry strategy',p?strategyLabel(c.strategy):'—'],['Daily baseline',p?money(base):'—'],['Fixed profit lock',p?(c.profit_lock>0?money(base*(1+c.profit_lock))+' (+'+pct(c.profit_lock)+')':'Disabled'):'—'],['Equity high-water mark',p&&state.day_hwm!=null?money(state.day_hwm):'—'],['Account equity trail',p?(c.hwm_drawdown>0?pct(c.hwm_drawdown)+(state.day_hwm!=null?' · threshold '+money(state.day_hwm*(1-c.hwm_drawdown)):''):'Disabled'):'—'],['Daily loss lock',p?money(base*(1-c.loss_lock))+' (−'+pct(c.loss_lock)+')':'—'],['Consecutive losing closes',p?(state.loss_streak??0)+' / '+(c.loss_streak_limit||'off'):'—'],['Entry cooldown',p&&state.cooldown_until?new Date(state.cooldown_until).toLocaleString('en-GB'):'Inactive'],['Equity evidence',state.equity_stale?'STALE · caution':'Latest estimate'],['Max position',p?pct(c.position_fraction):'10%'],['Max entry exposure',p?pct(c.total_fraction):'30%'],['Price stop',p?'−'+pct(c.stop_loss):'−8%'],['Realized net P&L',money(tt.realized??0)],['Max drawdown',pct(d.max_drawdown??0)],['Session',state.day??'—']].map(([k,v])=>{let r=E('div','','riskrow');r.append(E('span',k,'quiet'),E('strong',v));return r}));logs();
+renderComparison(s);
+}
+function renderComparison(s) {
+  const on=!!s.comparing, scan=s.comparison;
+  $('comparison').classList.toggle('hidden',!on);
+  $('welcome').classList.toggle('hidden',on);
+  $('compare').disabled=busy||s.active;
+  $('compare').title=s.active?'Stop the current engine to compare strategies':'Start three separate paper portfolios';
+  for(const id of ['editSettings','newWallet','modelNew']) $(id).classList.toggle('hidden',on);
+  $('providerName').closest('section').classList.toggle('hidden',on);
+  $('marketMode').parentElement.classList.toggle('hidden',on);
+  text('walletTitle',on?'Selected strategy':'Demo wallet & execution mode');
+  text('start',on?'Start all three':'▶ Start engine');
+  text('stop',on?'Stop all three':'■ Stop engine');
+  if(!on)return;
+  $('leaveComparison').disabled=busy||s.active;
+  $('walletSelect').disabled=busy||!scan;
+  $('start').disabled=busy||s.active;
+  text('settingsSummary','One public feed · independent paper balances · deterministic review');
+  text('modeHint','Select a portfolio to inspect its chart, orders and risk. The eligibility funnel uses the shared Adaptive screen.');
+  text('engineHelp',s.active?'Pause blocks entries for all three while exits stay monitored. Stop all three before returning to wallets.':'Start all three to resume monitoring or return to wallets.');
+  const ready=scan && scan.status!=='starting';
+  text('comparisonTime',ready?'Scan '+s.cycles+' · '+new Date(scan.time).toLocaleString()+' · '+money(scan.cash_benchmark_eur)+' starting balance each':'Waiting for the first shared scan');
+  const cards=$('comparisonCards');
+  for(const [id,item] of Object.entries(scan?.strategies??{})){
+    let card=$('portfolio-'+id);
+    if(!card){
+      card=E('button','');card.id='portfolio-'+id;
+      card.onclick=()=>act('/api/wallet/select',{id});
+      cards.append(card);
+    }
+    card.setAttribute('aria-pressed',String(id===s.selected?.id));
+    const net=item.net_eur;
+    card.replaceChildren(E('span',strategyLabel(id)),E('strong',item.stale?'Stale price':money(item.equity_eur)),
+      E('span',net==null?'Net unavailable':'Net '+money(net),net>0?'good':net<0?'bad':'quiet'),
+      E('span',item.open+' open · '+item.closed+' closed · '+pct(item.max_drawdown)+' max drawdown','small'),
+      E('span',item.lock??('Fees '+money(item.fees)+' · Slippage '+money(item.slippage)),'small'));
+  }
+  if(!scan) cards.replaceChildren();
+  const stats=[['Discovered',scan?.discovered],['Eligible',scan?.eligible_for_checks],['Checked',scan?.enriched],['Quoted',scan?.quoted],['Provider errors',scan?.provider_errors]];
+  $('comparisonCounts').replaceChildren(...stats.map(([label,n])=>E('span',label+' · '+(n??'—'),'pill')));
+  const unavailable=scan?.status==='market unavailable';
+  if(unavailable)badge('feedBadge','DATA: UNAVAILABLE','tag amber');
+  text('comparisonNote',s.error||(!ready?'Connecting to public data providers…':unavailable?'Discovery feeds unavailable. Check feed health below.':
+    !scan.discovered?'No target pools returned.':!scan.eligible_for_checks?'None passed the first screen. Security and quote checks were skipped. Reasons can overlap.':
+    !scan.quoted?'No entry passed all route checks. See the eligibility funnel below.':'Route checks completed. Each portfolio applies its own entry and risk rules.'));
+  const reasons=Object.entries(scan?.numeric_failures??{}).sort((a,b)=>b[1]-a[1]);
+  $('comparisonReasons').replaceChildren(...reasons.map(([label,n])=>E('span',n+' · '+label,'pill')));
 }
 function renderFunnel(s){const d=s?.data??{},scope=$('funnelScope').value,f=d.funnel?.[scope],summary=d.latest_scan_summary??{},enabled=!!s?.selected&&s.selected.mode==='paper';$('downloadReport').disabled=busy||!s?.selected;
  const value=(k,alt)=>f?.[k]??(scope==='cycle'?alt:undefined)??'—'; const discs=value('discoveries'),unique=value('unique_tokens',summary.unique_mints),numeric=value('numeric_pass',summary.numeric_candidates),enrich=value('enrichment_attempted'),secure=value('security_pass'),buys=value('paper_buys');
@@ -136,9 +199,9 @@ function renderFunnel(s){const d=s?.data??{},scope=$('funnelScope').value,f=d.fu
  $('funnelBlockers').replaceChildren(...[...nf,...af,...gf,...other].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]).map(([k,v])=>E('span',v+' · '+k,'pill')));
  text('funnelHint',!enabled?'This diagnostic applies to Market Paper; Practice is fictional and separate.':scope==='cycle'?(d.funnel?.cycle_complete?'Latest completed scan: finite source coverage, not the whole market. Blockers can overlap.':d.funnel?.cycle_id?'Current scan in progress; counts may still change.':'Awaiting first scan. No results yet.'):'Counts can overlap (e.g. unknown and failed evidence) and include repeat observations; distinct tokens are separate from journal events.');
  text('funnelMissing',!enabled?'Choose a Market Paper wallet to measure eligibility.':scope==='cycle'&&!d.funnel?.cycle_id&&!summary.unique_mints?'Awaiting observations. Missing evidence never passes a gate.':scope==='cycle'&&d.funnel?.cycle_id&&!d.funnel?.cycle_complete?'Scan in progress. Counts are provisional until the current scan completes.':!f&&numeric==='—'?'Awaiting observations. Missing evidence never passes a gate.':numeric===0?'None of the observed candidates passed numeric prefilters in this period. Zero eligible-model requests and orders can be normal; no gate is bypassed.':secure===0?'Numerically eligible candidates exist, but no full security and quote check passed in this period. Review blockers; missing evidence is not a pass.':'Eligibility and simulated orders are measured separately. Eligible candidates can still be vetoed by the model or blocked by Risk. No strategy has demonstrated a profitable edge.');}
-async function request(path,data){const options=data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json','X-Desk-CSRF':csrf},body:JSON.stringify(data)};const r=await fetch(path,options),j=await r.json();if(!r.ok||j.error)throw Error(j.error||'Request failed');return j}
+async function request(path,data){const options=data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json','X-Desk-CSRF':csrf},body:JSON.stringify(data)};const r=await fetch(path,options),j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
 async function act(path,body={},success=''){if(busy)return;busy=true;error('');if(current)render(current);try{const result=await request(path,body);render(result);if(success)toast(success);return result}catch(e){error(e.message);return null}finally{busy=false;if(current)render(current)}}
-async function poll(){if(busy)return;try{const s=await request('/api/status');render(s)}catch(e){error('Local engine unavailable. Keep the launcher open. '+e.message);text('engineText','DISCONNECTED')}}
+async function poll(){if(busy)return;try{const s=await request('/api/status');if(!busy)render(s)}catch(e){error('Local engine unavailable. Keep the launcher open. '+e.message);text('engineText','DISCONNECTED')}}
 $('downloadReport').onclick=async()=>{if(!current?.selected)return;try{const r=await fetch('/api/report',{cache:'no-store',headers:{'X-Desk-CSRF':csrf}});if(!r.ok)throw Error('Local report unavailable');const blob=await r.blob();const url=URL.createObjectURL(blob),a=E('a','');a.href=url;a.download='paper-diagnostics.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);toast('Diagnostic summary downloaded. It does not contain wallet credentials.')}catch(e){error(e.message)}};
 $('logFilter').onchange=logs;$('logQuery').oninput=logs;
 function strategyLabel(id) {
@@ -170,8 +233,13 @@ $('walletSelect').onchange=async()=>{if(!$('walletSelect').value)return;await ac
 $('loadKey').onclick=async()=>{let key=$('apiKey').value;$('apiKey').value='';await act('/api/model/key',{key},'Key loaded in local process memory.');key=''};
 $('testKey').onclick=async()=>{if(!confirm('Make one provider test request? It may incur a small API charge.'))return;let s=await act('/api/model/test');if(s)toast(s.ok?'Model connection test passed.':'Model test failed: '+s.status)};
 $('clearKey').onclick=()=>act('/api/model/clear',{},'Key forgotten.');
-$('start').onclick=()=>act('/api/engine/start',{},'Paper engine started.');$('pause').onclick=()=>act('/api/engine/pause',{},'New entries paused; risk monitoring continues.');$('resume').onclick=()=>act('/api/engine/resume',{},'New entries resumed.');
-$('stop').onclick=()=>{let open=Object.keys(current?.data?.state?.positions??{}).length;if(open&&!confirm('Stop monitoring '+open+' open simulated position(s)? Their ledger will be preserved but risk exits will not be monitored until restart.'))return;act('/api/engine/stop',{ack:open>0},'Stop requested. Wait for the current network request to finish.')};
+$('compare').onclick=()=>act('/api/comparison/start');
+$('leaveComparison').onclick=()=>act('/api/comparison/leave');
+$('start').onclick=()=>act(current?.comparing?'/api/comparison/start':'/api/engine/start',{},'Paper engine started.');$('pause').onclick=()=>act('/api/engine/pause',{},'New entries paused; risk monitoring continues.');$('resume').onclick=()=>act('/api/engine/resume',{},'New entries resumed.');
+$('stop').onclick=()=>{if(current?.comparing){
+  if(confirm('Stop monitoring all three portfolios? Open paper positions will remain in their journals.'))act('/api/engine/stop',{ack:true});
+  return;
+}let open=Object.keys(current?.data?.state?.positions??{}).length;if(open&&!confirm('Stop monitoring '+open+' open simulated position(s)? Their ledger will be preserved but risk exits will not be monitored until restart.'))return;act('/api/engine/stop',{ack:open>0},'Stop requested. Wait for the current network request to finish.')};
 function walletNotice(message){text('phantomMessage',message);$('phantomMessage').classList.toggle('hidden',!message)}
 function resetWatch(message=''){watchEpoch++;watched=null;phantomConnected=false;watchBusy=false;text('phantomState','Not connected');text('phantomSol','—');text('phantomTokens','—');text('phantomTime','—');$('watchAddress').value='';$('refreshPhantom').disabled=true;$('disconnectPhantom').disabled=true;table('phantomHoldings',[],'No public wallet connected.',4);walletNotice(message)}
 async function refreshWatch(){if(!watched||watchBusy)return;

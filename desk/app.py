@@ -13,6 +13,7 @@ from .fx import reference
 from .locking import acquire
 from .market import MarketUnavailable, paper_cycle
 from .fixtures import ticks
+from . import parallel
 from .model import review,review_shadow
 from .diagnostics import Diagnostics
 from .web import snapshot,profile_summary
@@ -75,6 +76,10 @@ def log_engine_failure(root: Path, exc: Exception) -> None:
 class Controller:
     def __init__(self,root,cycle=paper_cycle,fx=reference,training_delay=1.2):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
+        self.comparison_root = self.root.parent / 'parallel' if self.root.name == 'wallets' else self.root / 'parallel'
+        self.comparing = False
+        self.comparison = None
+        self.focus = 'adaptive'
         self.cycle=cycle;self.fx=fx;self.training_delay=training_delay
         self.lock=threading.RLock()
         self.thread=None;self.stop_event=threading.Event();self.paused=threading.Event()
@@ -139,6 +144,11 @@ class Controller:
             return self.status()
     def select(self,ident):
         with self.lock:
+            if self.comparing:
+                if ident not in parallel.RULES:
+                    raise ValueError('Choose an active comparison strategy.')
+                self.focus = ident
+                return self.status()
             if self._active(): raise ValueError('Stop the engine before switching wallets.')
             self._profile(ident)
             self.selected=ident;self.key=None;self.tested=False
@@ -216,6 +226,90 @@ class Controller:
             self.tested=result in ('ALLOW','VETO')
             self.connected_models[self.selected]=result
             return dict(ok=self.tested,status=result,**self.status())
+    def start_comparison(self):
+        with self.lock:
+            if self._active():
+                raise ValueError('Stop the current engine before comparing strategies.')
+            self.comparing = True
+            self.comparison_diagnostics = {name: Diagnostics() for name in parallel.RULES}
+            self.key = None
+            self.tested = False
+            self.comparison = None
+            self.stop_event = threading.Event()
+            self.paused.clear()
+            self.phase = 'OPENING COMPARISON'
+            self.last_error = self.last_cycle = self.next_cycle = None
+            self.cycle_count = self.cycle_observations = 0
+            self.thread = threading.Thread(target=self._compare, daemon=True, name='comparison')
+            self.thread.start()
+            return self.status()
+
+    def leave_comparison(self):
+        with self.lock:
+            if self._active():
+                raise ValueError('Stop monitoring all strategies before returning.')
+            self.comparing = False
+            self.comparison = None
+            self.paused.clear()
+            self.phase = 'STOPPED'
+            self.last_error = self.last_cycle = self.next_cycle = None
+            self.cycle_count = self.cycle_observations = 0
+            return self.status()
+
+    def _compare(self):
+        root = self.comparison_root
+        try:
+            with parallel.portfolios(root) as desks:
+                for desk in desks.values():
+                    desk.entry_allowed = lambda: not self.paused.is_set() and not self.stop_event.is_set()
+                summary = parallel.report(desks, {}, 'starting')
+                while True:
+                    with self.lock:
+                        self.comparison = summary
+                        if self.stop_event.is_set():
+                            break
+                        if summary['status'] != 'starting':
+                            self.last_cycle = summary['time']
+                            self.cycle_count += 1
+                            self.cycle_observations = summary.get('discovered', 0)
+                            self.phase = 'WAITING FOR NEXT SCAN'
+                            self.next_cycle = time.time() + 60
+                    if self.next_cycle and self.stop_event.wait(60):
+                        break
+                    self.phase = 'SCANNING LIVE MARKET'
+                    self.next_cycle = None
+                    summary = parallel.run_cycle(root, desks)
+        except Exception as exc:
+            self.phase = 'ERROR'
+            self.last_error = ('Comparison stopped (' + type(exc).__name__ +
+                               '). Check ECB access and close any other comparison launcher.')
+            log_engine_failure(self.root, exc)
+        finally:
+            self.next_cycle = None
+            if self.phase != 'ERROR':
+                self.phase = 'STOPPED'
+
+    def _comparison_status(self):
+        summary = self.comparison
+        wallets = []
+        data = profile = None
+        if summary:
+            for name, result in summary['strategies'].items():
+                wallets.append(dict(id=name, name=name.title(), mode='paper', equity=result['equity_eur']))
+            path = self.comparison_root / (self.focus + '.sqlite')
+            data = snapshot(path)
+            config = Config(**data['state']['config'])
+            profile = dict(id=self.focus, name=self.focus.title(), mode='paper', config=asdict(config),
+                           shadow_enabled=False)
+            diag = self.comparison_diagnostics[self.focus]
+            data['funnel'], data['model_usage'], data['shadow_reviews'] = diag.collect(path, config, data['state'])
+            data['latest_feed_health'] = summary.get('feed_health', {})
+        return dict(comparing=True, comparison=summary, wallets=wallets, selected=profile,
+                    data=data, active=self._active(), paused=self.paused.is_set(), phase=self.phase,
+                    last_cycle=self.last_cycle, next_cycle=self.next_cycle, error=self.last_error,
+                    cycles=self.cycle_count, cycle_observations=self.cycle_observations,
+                    server_time=now(), live_enabled=False)
+
     def start(self):
         with self.lock:
             if self._active(): raise ValueError('Engine is already running.')
@@ -240,8 +334,9 @@ class Controller:
     def stop(self,ack=False):
         with self.lock:
             if not self._active(): return self.status()
-            s=snapshot(self._db(self.selected))
-            if s['state']['positions'] and not ack:
+            if self.comparing and not ack:
+                raise ValueError('Confirm stopping all three portfolios.')
+            if not self.comparing and not ack and snapshot(self._db(self.selected))['state']['positions']:
                 raise ValueError('Open simulated positions will not be monitored after stopping. Confirm stop, or use Pause entries to keep risk monitoring.')
             # Prevent new entries immediately; current event may finish if already committed.
             self.paused.set();self.stop_event.set();self.phase='STOPPING';self.next_cycle=None
@@ -341,6 +436,8 @@ class Controller:
             return watch(address)
     def status(self):
         with self.lock:
+            if self.comparing:
+                return self._comparison_status()
             p=self._profile(self.selected) if self.selected else None
             data=snapshot(self._db(self.selected)) if self.selected else None
             active=self._active()
@@ -361,6 +458,8 @@ class Controller:
         # Deliberately exclude API credentials, Phantom public-address monitor responses,
         # complete position marks, and model-generated detail. This is a compact summary.
         status=self.status()
+        if status.get('comparison'):
+            return status['comparison']
         if not status['selected']:raise ValueError('Select a demo wallet first.')
         data=status['data'];state=data['state']
         return dict(version='0.5',created=now(),paper_only=True,
@@ -411,7 +510,9 @@ def make_handler(controller,token,port):
                 if not 0<length<=16000: raise ValueError('Invalid request size')
                 body=json.loads(self.rfile.read(length))
                 if not isinstance(body,dict):raise ValueError('JSON object required')
-                actions={'/api/wallet/create':lambda:controller.create(body),
+                actions={'/api/comparison/start':controller.start_comparison,
+                         '/api/comparison/leave':controller.leave_comparison,
+                         '/api/wallet/create':lambda:controller.create(body),
                          '/api/wallet/select':lambda:controller.select(body.get('id')),
                          '/api/wallet/settings':lambda:controller.configure(body),
                          '/api/wallet/watch':lambda:controller.watch_public(body.get('address')),
@@ -422,7 +523,14 @@ def make_handler(controller,token,port):
                          '/api/engine/resume':controller.resume,
                          '/api/engine/stop':lambda:controller.stop(body.get('ack') is True)}
                 if self.path not in actions:self.send(404,{'error':'Disabled or unknown operation'});return
-                self.send(200,actions[self.path]())
+                with controller.lock:
+                    if controller.comparing and self.path not in {
+                        '/api/comparison/start', '/api/comparison/leave', '/api/wallet/select',
+                        '/api/wallet/watch', '/api/engine/pause', '/api/engine/resume', '/api/engine/stop'
+                    }:
+                        raise ValueError('Return to single wallet mode first.')
+                    result = actions[self.path]()
+                self.send(200,result)
             except (ValueError,TypeError,KeyError) as exc:
                 # Validation text is generated locally. Avoid reflecting arbitrary exception data.
                 msg=str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError) else 'Invalid request.'
