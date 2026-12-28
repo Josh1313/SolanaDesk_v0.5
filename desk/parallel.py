@@ -3,13 +3,14 @@ import argparse
 import json
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-
+from tempfile import NamedTemporaryFile
 
 from .core import Config, Desk, Logger
+from .engine_log import log_engine_failure, log_report_warning
 from .fx import reference
 from .locking import acquire
 from .market import MarketUnavailable, enrich, paper_cycle
@@ -115,6 +116,28 @@ def portfolios(root: Path, capital: float | None = None):
         yield desks
 
 
+def _publish_latest(root: Path, payload: str) -> None:
+    """Close the file before atomic replacement. Windows readers may briefly deny it."""
+    destination = root / 'latest.json'
+    stream = NamedTemporaryFile(mode='w', encoding='utf-8', dir=root,
+                                prefix='latest-', suffix='.tmp', delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+        for delay in (0.05, 0.1, 0.2):
+            try:
+                temp.replace(destination)
+                return
+            except PermissionError:
+                time.sleep(delay)
+        temp.replace(destination)
+    finally:
+        # A blocked temporary file must never mask the original publication error.
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
+
+
 def run_cycle(root: Path, desks: dict[str, Desk]) -> dict:
     try:
         counts = scan(desks)
@@ -123,9 +146,16 @@ def run_cycle(root: Path, desks: dict[str, Desk]) -> dict:
         counts = dict(feed_health=exc.health)
         status = 'market unavailable'
     summary = report(desks, counts, status)
-    temp = root / 'latest.json.tmp'
-    temp.write_text(json.dumps(summary, allow_nan=False, indent=2), encoding='utf-8')
-    temp.replace(root / 'latest.json')
+    payload = json.dumps(summary, allow_nan=False, indent=2)
+    try:
+        _publish_latest(root, payload)
+    except OSError as exc:
+        # Only the optional export can fail softly. Never replay committed events.
+        log_report_warning(root, exc)
+        summary['report_warning'] = (
+            'Could not update latest.json. The file may be out of date. '
+            'Use the dashboard summary until the next successful export.'
+        )
     return summary
 
 
@@ -153,7 +183,6 @@ def main() -> int:
         print('Monitoring stopped. Paper positions remain in their journals.', file=sys.stderr)
         return 130
     except Exception as exc:
-        from .app import log_engine_failure
         log_engine_failure(root, exc)
         print(f'Comparison stopped ({type(exc).__name__}). Check settings, ECB access and logs/logger.txt.', file=sys.stderr)
         return 1

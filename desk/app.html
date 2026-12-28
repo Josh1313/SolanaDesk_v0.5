@@ -29,6 +29,7 @@ dialog{max-height:92vh;overflow-y:auto;background:var(--panel);color:var(--text)
 <div class="small" id="comparisonTime"></div>
 <div id="comparisonCards"></div>
 <div class="row" id="comparisonCounts"></div>
+<div class="notice warn hidden" id="reportWarning" role="alert"></div>
 <div class="notice" id="comparisonNote" role="status"></div>
 <div class="pill-list" id="comparisonReasons"></div>
 </section>
@@ -164,6 +165,8 @@ function renderComparison(s) {
   text('modeHint','Select a portfolio to inspect its chart, orders and risk. The eligibility funnel uses the shared Adaptive screen.');
   text('engineHelp',s.active?'Pause blocks entries for all three while exits stay monitored. Stop all three before returning to wallets.':'Start all three to resume monitoring or return to wallets.');
   const ready=scan && scan.status!=='starting';
+  text('reportWarning',scan?.report_warning??'');
+  $('reportWarning').classList.toggle('hidden',!scan?.report_warning);
   text('comparisonTime',ready?'Scan '+s.cycles+' · '+new Date(scan.time).toLocaleString()+' · '+money(scan.cash_benchmark_eur)+' starting balance each':'Waiting for the first shared scan');
   const cards=$('comparisonCards');
   for(const [id,item] of Object.entries(scan?.strategies??{})){

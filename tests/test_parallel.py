@@ -1,13 +1,16 @@
 """Contract tests only. No market performance claims."""
+import json
+import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from desk.core import Config, Desk, Tick, numeric_failures
-from desk.parallel import RULES, scan, settings
+from desk.parallel import RULES, run_cycle, scan, settings
 
 
 class ParallelTest(unittest.TestCase):
@@ -71,3 +74,62 @@ class ParallelTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 settings(self.root, None)
         self.assertFalse((self.root / 'settings.json').exists())
+
+    def test_locked_report_preserves_last_file_and_next_scan_recovers(self):
+        desks = self.desks(self.config)
+        destination = self.root / 'latest.json'
+        destination.write_text('{"previous":true}', encoding='utf-8')
+        with patch('desk.parallel.paper_cycle', return_value=[self.tick]) as feed, patch.object(
+                Path, 'replace', side_effect=PermissionError('private path')):
+            summary = run_cycle(self.root, desks)
+        feed.assert_called_once()
+        self.assertIn('latest.json', summary['report_warning'])
+        self.assertEqual(summary['strategies']['adaptive']['open'], 1)
+        self.assertEqual(json.loads(destination.read_text()), {'previous': True})
+        self.assertFalse(list(self.root.glob('*.tmp')))
+        log = (self.root / 'logs' / 'logger.txt').read_text()
+        self.assertIn('WARNING', log)
+        self.assertIn('PermissionError', log)
+        self.assertNotIn('private path', log)
+
+        updated = replace(self.tick, event_id='refresh', time=datetime.now(timezone.utc).isoformat())
+        with patch('desk.parallel.enrich', return_value=updated), patch(
+                'desk.parallel.paper_cycle', return_value=[updated]):
+            recovered = run_cycle(self.root, desks)
+        self.assertNotIn('report_warning', recovered)
+        self.assertEqual(json.loads(destination.read_text()), recovered)
+        for desk in desks.values():
+            self.assertEqual(desk.db.execute('SELECT COUNT(*) FROM observations').fetchone()[0], 2)
+
+    def test_transient_share_violation_retries_publication_only(self):
+        desks = self.desks(self.config)
+        original = Path.replace
+        attempts = []
+
+        def lock_once(src, dest):
+            attempts.append(dest)
+            if len(attempts) == 1:
+                raise PermissionError()
+            return original(src, dest)
+
+        with patch('desk.parallel.scan', return_value={'discovered': 1}) as scan_mock, patch.object(
+                Path, 'replace', lock_once):
+            result = run_cycle(self.root, desks)
+        scan_mock.assert_called_once()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(json.loads((self.root / 'latest.json').read_text()), result)
+
+    def test_journal_failure_is_still_fatal(self):
+        with patch('desk.parallel.scan', side_effect=sqlite3.OperationalError('write failed')):
+            with self.assertRaises(sqlite3.OperationalError):
+                run_cycle(self.root, self.desks(self.config))
+
+    def test_unwritable_export_directory_and_log_do_not_stop_monitoring(self):
+        desks = self.desks(self.config)
+        with patch('desk.parallel.scan', return_value={'discovered': 1}), patch(
+                'desk.parallel.NamedTemporaryFile', side_effect=PermissionError('private path')), patch(
+                'desk.engine_log.Path.mkdir', side_effect=PermissionError()), patch('sys.stderr', new_callable=StringIO) as stderr:
+            result = run_cycle(self.root, desks)
+        self.assertIn('report_warning', result)
+        self.assertIn('WARNING', stderr.getvalue())
+        self.assertNotIn('private path', stderr.getvalue())

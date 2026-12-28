@@ -1,14 +1,13 @@
 """Local interactive demo-wallet controller. No funded-wallet access or real execution."""
 import argparse, json, math, secrets, threading, time, uuid, webbrowser, re, hmac, sqlite3
 from pathlib import Path
-import sys
-import traceback
 from dataclasses import asdict,replace
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse
 from .core import Config,Desk,Logger,Tick,Filter,STRATEGIES
+from .engine_log import log_engine_failure
 from .fx import reference
 from .locking import acquire
 from .market import MarketUnavailable, paper_cycle
@@ -56,22 +55,6 @@ def atomic_json(path,body):
     temp=path.with_suffix('.tmp')
     temp.write_text(json.dumps(body,indent=2),encoding='utf-8')
     temp.replace(path)
-
-def log_engine_failure(root: Path, exc: Exception) -> None:
-    """Keep frame locations without exception text, source lines or locals."""
-    frames = [
-        f"{frame.f_globals.get('__name__')}.{frame.f_code.co_qualname}:{line}"
-        for frame, line in traceback.walk_tb(exc.__traceback__)
-    ]
-    record = f"{now()} ERROR {type(exc).__name__} engine stopped {' -> '.join(frames)}"
-    try:
-        directory = root / 'logs'
-        directory.mkdir(exist_ok=True)
-        with (directory / 'logger.txt').open('a', encoding='utf-8') as stream:
-            print(record, file=stream)
-    except OSError:
-        print(record, file=sys.stderr)
-
 
 class Controller:
     def __init__(self,root,cycle=paper_cycle,fx=reference,training_delay=1.2):
