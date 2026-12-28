@@ -1,5 +1,7 @@
 """Local interactive demo-wallet controller. No funded-wallet access or real execution."""
 import argparse, json, math, secrets, threading, time, uuid, webbrowser, re, hmac, sqlite3
+import os
+import subprocess
 from pathlib import Path
 from dataclasses import asdict,replace
 from datetime import datetime,timezone
@@ -61,6 +63,7 @@ class Controller:
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.comparison_root = self.root.parent / 'parallel' if self.root.name == 'wallets' else self.root / 'parallel'
         self.comparing = False
+        self.resume_monitor = False
         self.comparison = None
         self.focus = 'adaptive'
         self.cycle=cycle;self.fx=fx;self.training_delay=training_delay
@@ -209,11 +212,14 @@ class Controller:
             self.tested=result in ('ALLOW','VETO')
             self.connected_models[self.selected]=result
             return dict(ok=self.tested,status=result,**self.status())
-    def start_comparison(self):
+    def start_comparison(self, *, resume_only=False):
         with self.lock:
             if self._active():
                 raise ValueError('Stop the current engine before comparing strategies.')
+            # Retrying a failed resume must never fall back to creating missing journals.
+            resume_only = resume_only or (self.comparing and self.resume_monitor)
             self.comparing = True
+            self.resume_monitor = resume_only
             self.comparison_diagnostics = {name: Diagnostics() for name in parallel.RULES}
             self.key = None
             self.tested = False
@@ -223,7 +229,7 @@ class Controller:
             self.phase = 'OPENING COMPARISON'
             self.last_error = self.last_cycle = self.next_cycle = None
             self.cycle_count = self.cycle_observations = 0
-            self.thread = threading.Thread(target=self._compare, daemon=True, name='comparison')
+            self.thread = threading.Thread(target=self._compare, args=(resume_only,), daemon=True, name='comparison')
             self.thread.start()
             return self.status()
 
@@ -239,10 +245,10 @@ class Controller:
             self.cycle_count = self.cycle_observations = 0
             return self.status()
 
-    def _compare(self):
+    def _compare(self, resume_only=False):
         root = self.comparison_root
         try:
-            with parallel.portfolios(root) as desks:
+            with parallel.portfolios(root, resume_only=resume_only) as desks:
                 for desk in desks.values():
                     desk.entry_allowed = lambda: not self.paused.is_set() and not self.stop_event.is_set()
                 summary = parallel.report(desks, {}, 'starting')
@@ -264,8 +270,9 @@ class Controller:
                     summary = parallel.run_cycle(root, desks)
         except Exception as exc:
             self.phase = 'ERROR'
-            self.last_error = ('Comparison stopped (' + type(exc).__name__ +
-                               '). Check ECB access and close any other comparison launcher.')
+            hint = ('Check saved settings, all three journals and other launchers.' if resume_only
+                    else 'Check ECB access and close any other comparison launcher.')
+            self.last_error = f'Comparison stopped ({type(exc).__name__}). {hint}'
             log_engine_failure(self.root, exc)
         finally:
             self.next_cycle = None
@@ -288,6 +295,7 @@ class Controller:
             data['funnel'], data['model_usage'], data['shadow_reviews'] = diag.collect(path, config, data['state'])
             data['latest_feed_health'] = summary.get('feed_health', {})
         return dict(comparing=True, comparison=summary, wallets=wallets, selected=profile,
+                    resume_monitor=self.resume_monitor,
                     data=data, active=self._active(), paused=self.paused.is_set(), phase=self.phase,
                     last_cycle=self.last_cycle, next_cycle=self.next_cycle, error=self.last_error,
                     cycles=self.cycle_count, cycle_observations=self.cycle_observations,
@@ -523,27 +531,52 @@ def make_handler(controller,token,port):
                 self.send(500,{'error':'Local operation failed. No live order was placed.'})
     return Handler
 
+def open_dashboard(url: str) -> None:
+    """Prefer installed Chrome on Windows. Jarvis reuses the actual profile via --no-browser."""
+    try:
+        if os.name == 'nt':
+            for key in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
+                folder = os.environ.get(key)
+                if folder:
+                    chrome = Path(folder) / 'Google/Chrome/Application/chrome.exe'
+                    if chrome.is_file():
+                        subprocess.Popen([str(chrome), url])
+                        return
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print('Browser unavailable. Open the printed address in the Chrome profile with Phantom.', flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description='Solana Desk interactive paper-only application')
     parser.add_argument('--root',default='data/wallets')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--no-browser',action='store_true')
+    parser.add_argument('--resume-comparison', action='store_true',
+                        help='Start the existing three paper journals on the requested port only')
     args=parser.parse_args()
     controller=Controller(args.root)
-    # Select most recently created wallet for display; never auto-start or restore an API key.
-    wallets=controller.profiles()
-    if wallets: controller.select(wallets[0]['id'])
+    if not args.resume_comparison:
+        wallets=controller.profiles()
+        if wallets: controller.select(wallets[0]['id'])
     token=secrets.token_urlsafe(32)
     server=None
-    for port in range(args.port,min(args.port+10,65536)):
+    attempts = 1 if args.resume_comparison else 10
+    for port in range(args.port,min(args.port+attempts,65536)):
         try:
             server=ThreadingHTTPServer(('127.0.0.1',port),make_handler(controller,token,port))
             break
         except OSError: continue
     if server is None: raise RuntimeError('No available localhost port. Close an older desk and retry.')
     print(f'Open http://127.0.0.1:{port} — virtual wallets only. Ctrl+C exits.',flush=True)
-    if not args.no_browser:webbrowser.open(f'http://127.0.0.1:{port}')
-    try:server.serve_forever()
+    try:
+        if args.resume_comparison:
+            controller.start_comparison(resume_only=True)
+        if not args.no_browser:
+            open_dashboard(f'http://127.0.0.1:{port}')
+        server.serve_forever()
     except KeyboardInterrupt:pass
     finally:
         controller.stop_event.set();controller.paused.set()

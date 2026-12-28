@@ -19,6 +19,10 @@ class Funnel:
     def __init__(self):
         self.counts=Counter(dict.fromkeys(COUNTS,0))
         self.numeric_failures=Counter()
+        self.only_numeric_failure=Counter()
+        self.multiple_numeric_failures=0
+        self.missing_numeric_reasons=0
+        self.eligible_mints=set()
         self.api_errors=Counter()
         self.gate_failures=Counter()
         self.mints=set()
@@ -56,10 +60,18 @@ class Funnel:
             prefilter=e.get('prefilter','')
             passed=e.get('numeric_pass',prefilter.startswith('market discovery only'))
             self.counts['numeric_pass' if passed else 'numeric_reject']+=1
-            if not passed:
-                # The adapter stores a human-readable, semicolon-delimited list.
-                for reason in prefilter.split('; '):
-                    if reason:self.numeric_failures[reason]+=1
+            if passed:
+                self.eligible_mints.add(t['mint'])
+            else:
+                # Legacy journals only kept a semicolon-delimited prefilter string.
+                reasons = set(e.get('numeric_failures') or prefilter.split('; ')) - {''}
+                self.numeric_failures.update(reasons)
+                if len(reasons) == 1:
+                    self.only_numeric_failure.update(reasons)
+                elif reasons:
+                    self.multiple_numeric_failures += 1
+                else:
+                    self.missing_numeric_reasons += 1
             return
         if stage!='enrichment':return
         self.counts['enrichment_attempted']+=1
@@ -79,7 +91,7 @@ class Funnel:
             if t.get(key) is not True:
                 self.gate_failures[label+(': unknown' if t.get(key) is None else ': failed')]+=1
         actual_pass=all(t.get(k) is True for k in ('mint_revoked','freeze_revoked','lp_protected','transfer_clear')) and holder is not None and 0<=holder<=limit
-        security_pass=e.get('security_status')=='passed_before_route' or actual_pass
+        security_pass=(e['security_status']=='passed_before_route' if 'security_status' in e else actual_pass)
         if security_pass:self.counts['security_before_quote_pass']+=1
         explicit_fail=any(t.get(k) is False for k in ('mint_revoked','freeze_revoked','lp_protected','transfer_clear')) or (holder is not None and not 0<=holder<=limit)
         uncertain=any(t.get(k) is None for k in ('mint_revoked','freeze_revoked','lp_protected','transfer_clear')) or holder is None
@@ -103,6 +115,10 @@ class Funnel:
     def export(self,completed=None):
         completed=completed or set()
         return dict(self.counts,unique_tokens=len(self.mints),
+            unique_numeric_pass_tokens=len(self.eligible_mints),
+            only_numeric_failure=dict(self.only_numeric_failure),
+            multiple_numeric_failures=self.multiple_numeric_failures,
+            missing_numeric_reasons=self.missing_numeric_reasons,
             enrichment_selected=sum(v[0] for v in self.scans.values()),
             unrecorded_enrichment=sum(max(0,v[0]-v[1]) for k,v in self.scans.items() if k in completed),
             numeric_failures=dict(self.numeric_failures),api_errors=dict(self.api_errors),gate_failures=dict(self.gate_failures))

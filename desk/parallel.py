@@ -1,9 +1,10 @@
 """Run three independent paper journals against one real Solana discovery feed."""
 import argparse
 import json
+import sqlite3
 import sys
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -99,17 +100,34 @@ def report(desks: dict[str, Desk], counts: dict, status: str) -> dict:
     return result
 
 
+def check_existing(root: Path, config: Config) -> None:
+    """Validate all three histories before opening any journal for writing."""
+    for name in RULES:
+        path = (root / f'{name}.sqlite').resolve()
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            row = db.execute('SELECT body FROM state WHERE id=1').fetchone()
+        state = json.loads(row[0]) if row else {}
+        if state.get('mode') != 'paper' or Config(**state['config']) != replace(config, strategy=name):
+            raise ValueError(f'Cannot resume {name} with missing or incompatible state')
+
+
 @contextmanager
-def portfolios(root: Path, capital: float | None = None):
+def portfolios(root: Path, capital: float | None = None, *, resume_only: bool = False):
     """Own all three writer locks and connections for the duration of a run."""
-    root.mkdir(parents=True, exist_ok=True)
+    if not resume_only:
+        root.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         stack.enter_context(acquire(root / 'comparison'))
+        if resume_only and not (root / 'settings.json').is_file():
+            raise ValueError('Missing comparison settings')
         config = settings(root, capital)
         desks = {}
         for name in RULES:
+            stack.enter_context(acquire(root / f'{name}.sqlite'))
+        if resume_only:
+            check_existing(root, config)
+        for name in RULES:
             path = root / f'{name}.sqlite'
-            stack.enter_context(acquire(path))
             desk = Desk(path, replace(config, strategy=name), mode='paper')
             stack.callback(desk.db.close)
             desks[name] = desk

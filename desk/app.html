@@ -58,7 +58,7 @@ dialog{max-height:92vh;overflow-y:auto;background:var(--panel);color:var(--text)
 <div class="row spacing hidden" id="keyControls"><div class="grow"><label for="apiKey">Provider API key (this session only)</label><input id="apiKey" type="password" placeholder="Enter your OpenAI or DeepSeek API key" autocomplete="off" spellcheck="false"></div><button id="loadKey" class="secondary">Load key</button><button id="testKey">Test model</button><button id="clearKey">Forget key</button></div>
 <div class="row spacing"><span class="small" id="modelCalls">Model calls: 0</span><span class="small">· API fees separate from virtual balance</span><button id="modelNew" class="secondary">Configure model on new wallet</button></div><div class="notice spacing" id="shadowState">Shadow Analyst: off. This independent diagnostic never submits an order or changes any eligibility gate.</div><div class="tablewrap spacing"><table><thead><tr><th>Time</th><th>Shadow result</th><th>Diagnostic only</th></tr></thead><tbody id="shadowReviews"><tr><td class="empty" colspan="3">No shadow reviews yet.</td></tr></tbody></table></div><p class="help">No passwords, recovery phrase, or wallet private key required. Provider keys are held only in local process memory; test calls may incur provider fees.</p></section>
 <section class="card"><div class="split"><h2 class="section-title">Virtual account overview</h2><span class="small" id="fxInfo">EUR · simulated ledger</span></div><div class="metrics" id="metrics"></div><h2 class="section-title spacing">Agent pipeline · journal events</h2><div class="agents" id="agents"></div></section>
-<section class="card" aria-labelledby="funnelTitle"><div class="split"><div><h2 class="section-title" id="funnelTitle">Eligibility funnel · why the engine waits</h2><p class="help" id="funnelHint">One scan is not the whole market. Start a Market Paper wallet to see measured data coverage and eligibility.</p></div><div class="row"><button id="downloadReport" class="secondary">Download diagnostics</button><div><label for="funnelScope">Period</label><select id="funnelScope"><option value="cycle">Latest scan</option><option value="session">Trading day</option><option value="lifetime">Wallet lifetime</option></select></div></div></div><div class="metrics spacing" id="funnelSteps"></div><div class="row spacing" id="funnelDetail"></div><div class="pill-list" id="funnelBlockers"></div><div class="notice" id="funnelMissing">Awaiting observations. Missing evidence is not a successful security check.</div></section>
+<section class="card" aria-labelledby="funnelTitle"><div class="split"><div><h2 class="section-title" id="funnelTitle">Eligibility funnel · why the engine waits</h2><p class="help" id="funnelHint">One scan is not the whole market. Start a Market Paper wallet to see measured data coverage and eligibility.</p></div><div class="row"><button id="downloadReport" class="secondary">Download diagnostics</button><div><label for="funnelScope">Period</label><select id="funnelScope"><option value="cycle">Latest scan</option><option value="session">Trading day</option><option value="lifetime">Wallet lifetime</option></select></div></div></div><div class="metrics spacing" id="funnelSteps"></div><div class="row spacing" id="funnelDetail"></div><div class="notice spacing hidden" id="screenBreakdown"></div><div class="pill-list" id="funnelBlockers"></div><div class="notice" id="funnelMissing">Awaiting observations. Missing evidence is not a successful security check.</div></section>
 <div class="lower"><div class="stack">
 <section class="card"><div class="split"><h2 class="section-title">Net liquidation equity</h2><span class="small" id="chartLabel">No data</span></div><svg id="chart" class="chart" viewBox="0 0 760 220" role="img" aria-label="Simulated equity curve"></svg></section>
 <section class="card"><div class="split"><h2 class="section-title">Open virtual positions</h2><span class="small" id="positionCount">0</span></div><div class="tablewrap"><table><thead><tr><th>Token</th><th>Quantity</th><th>Entry price</th><th>Cost</th><th>Last mark</th><th>Exit status</th></tr></thead><tbody id="positions"></tbody></table></div></section>
@@ -91,6 +91,7 @@ dialog{max-height:92vh;overflow-y:auto;background:var(--panel);color:var(--text)
 <script>
 const $=id=>document.getElementById(id); const csrf=document.querySelector('meta[name=desk-csrf]').content;
 let current=null,busy=false,toastTimer=null,editingSettings=false;
+let restoreAttempted=false;
 let watched=null,watchEpoch=0,watchBusy=false,phantomProvider=null,phantomConnected=false;
 const money=(n,c='EUR')=>Number(n||0).toLocaleString('en-IE',{style:'currency',currency:c});
 const pct=n=>(100*Number(n||0)).toFixed(2)+'%';
@@ -158,6 +159,12 @@ function renderComparison(s) {
   text('start',on?'Start all three':'▶ Start engine');
   text('stop',on?'Stop all three':'■ Stop engine');
   if(!on)return;
+  if(s.resume_monitor && s.active && scan && !restoreAttempted && !watchEpoch){
+    restoreAttempted=true;
+    try {
+      if(localStorage.getItem('desk.skipPhantom')!=='1')connectMonitor(true);
+    }catch(e){walletNotice('Browser preferences unavailable. Use Connect Phantom for this session.')}
+  }
   $('leaveComparison').disabled=busy||s.active;
   $('walletSelect').disabled=busy||!scan;
   $('start').disabled=busy||s.active;
@@ -198,6 +205,16 @@ function renderFunnel(s){const d=s?.data??{},scope=$('funnelScope').value,f=d.fu
  const value=(k,alt)=>f?.[k]??(scope==='cycle'?alt:undefined)??'—'; const discs=value('discoveries'),unique=value('unique_tokens',summary.unique_mints),numeric=value('numeric_pass',summary.numeric_candidates),enrich=value('enrichment_attempted'),secure=value('security_pass'),buys=value('paper_buys');
  $('funnelSteps').replaceChildren(...[['Discovered observations',discs],['Distinct tokens',unique],['Numeric gates passed',numeric],['Enrichment attempted',enrich],['Full security + quote passed',secure],['Paper buys',buys]].map(([k,v])=>metric(k,v)));
  $('funnelDetail').replaceChildren(...[['Numeric rejects',value('numeric_reject')],['Selected for enrichment',value('enrichment_selected')],['Before-quote security passed',value('security_before_quote_pass')],['Explicit security failures',value('security_reject')],['Security uncertainty',value('security_unknown')],['Numeric recheck rejects',value('numeric_recheck_reject')],['Quote not reached',value('quote_not_reached')],['Quote attempted',value('quote_attempted')],['Valid route evidence',value('quote_passed')],['Eligible model requests',value('eligible_model_calls')],['Shadow requests',value('shadow_model_calls')],['Provider tests',value('model_tests')],['Paper sells',value('paper_sells')],['Held-position refreshes',value('held_refreshes')],['Held refresh errors',value('held_refresh_errors')],['Held quote passed',value('held_quote_passed')]].map(([k,v])=>E('span',k+' · '+v)));
+ const breakdown=$('screenBreakdown');
+ breakdown.classList.toggle('hidden',!enabled||!f?.discoveries);
+ if(enabled&&f?.discoveries){
+   const single=Object.entries(f.only_numeric_failure??{}).sort((a,b)=>b[1]-a[1]);
+   const count=single.reduce((total,[,n])=>total+n,0);
+   const detail=single.map(([reason,n])=>n+' × '+reason).join(' · ');
+   breakdown.replaceChildren(E('strong','First screen · '+f.unique_numeric_pass_tokens+' distinct tokens passed'),
+     E('div',count+' observations failed one rule · '+f.multiple_numeric_failures+' failed several · '+f.missing_numeric_reasons+' missing reasons'),
+     E('div',detail?'Only blocker: '+detail:'No single rule explains a rejection on its own.','quiet'));
+ }
  const nf=Object.entries(f?.numeric_failures??{}).map(([k,v])=>[k.replaceAll('_',' '),v]),af=Object.entries(f?.api_errors??{}).map(([k,v])=>['API '+k.replaceAll('_',' '),v]),gf=Object.entries(f?.gate_failures??{}).map(([k,v])=>[k.replaceAll('_',' '),v]); const other=[['Holder limit exceeded',f?.holder_limit],['Holder evidence unknown',f?.holder_unknown],['Enrichment errors',f?.enrichment_errors],['Expected enrichment not recorded',f?.unrecorded_enrichment]].filter(([,v])=>v>0);
  $('funnelBlockers').replaceChildren(...[...nf,...af,...gf,...other].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]).map(([k,v])=>E('span',v+' · '+k,'pill')));
  text('funnelHint',!enabled?'This diagnostic applies to Market Paper; Practice is fictional and separate.':scope==='cycle'?(d.funnel?.cycle_complete?'Latest completed scan: finite source coverage, not the whole market. Blockers can overlap.':d.funnel?.cycle_id?'Current scan in progress; counts may still change.':'Awaiting first scan. No results yet.'):'Counts can overlap (e.g. unknown and failed evidence) and include repeat observations; distinct tokens are separate from journal events.');
@@ -258,14 +275,38 @@ async function refreshWatch(){if(!watched||watchBusy)return;
  finally{if(watchEpoch===epoch){watchBusy=false;$('refreshPhantom').disabled=!watched;}}
 }
 function beginWatch(addr,connected){watchEpoch++;watched=addr;watchBusy=false;phantomConnected=connected;text('phantomState',(connected?'Phantom connected · ':'Watching public address · ')+addr.slice(0,6)+'…'+addr.slice(-5));$('watchAddress').value=addr;text('phantomSol','—');text('phantomTokens','—');text('phantomTime','—');table('phantomHoldings',[],'Reading public token accounts…',4);$('disconnectPhantom').disabled=false;$('refreshPhantom').disabled=false;refreshWatch()}
-$('connectPhantom').onclick=async()=>{const p=window.phantom?.solana;if(!p?.isPhantom){walletNotice('Phantom was not detected. Open this local app in the browser with the official Phantom extension, or paste your public address below.');return;}
+function skipPhantom(skip){
+ try{
+   if(skip)localStorage.setItem('desk.skipPhantom','1');
+   else localStorage.removeItem('desk.skipPhantom');
+ }catch(e){walletNotice('Browser preference unavailable. The change applies to this page only.')}
+}
+async function connectMonitor(trustedOnly){
+ restoreAttempted=true;
+ const epoch=watchEpoch;
+ const p=window.phantom?.solana;if(!p?.isPhantom){walletNotice('Phantom was not detected. Open this local app in the browser with the official Phantom extension, or paste your public address below.');return;}
  try{if(phantomProvider!==p){phantomProvider=p;p.on?.('accountChanged',key=>{if(phantomConnected){if(key)beginWatch(key.toString(),true);else resetWatch('Phantom account was disconnected.')}});p.on?.('disconnect',()=>{if(phantomConnected)resetWatch('Phantom disconnected.');});}
- const result=await p.connect();const addr=(result?.publicKey??p.publicKey)?.toString();if(!addr)throw Error('No public address was shared');beginWatch(addr,true);
- }catch(e){walletNotice('Connection not completed. No transaction was requested.')}
-};
-$('watchPublic').onclick=async()=>{const addr=$('watchAddress').value.trim();if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)){walletNotice('Enter a Solana public address. Never enter private keys or recovery words.');return;}if(phantomConnected&&phantomProvider){phantomConnected=false;try{await phantomProvider.disconnect()}catch(e){}}beginWatch(addr,false)};
+ const result=await (trustedOnly?p.connect({onlyIfTrusted:true}):p.connect());
+ if(epoch!==watchEpoch)return;
+ const addr=(result?.publicKey??p.publicKey)?.toString();if(!addr)throw Error('No public address was shared');beginWatch(addr,true);
+ if(!trustedOnly)skipPhantom(false);
+ }catch(e){
+   if(epoch===watchEpoch)walletNotice(trustedOnly?
+     'Phantom needs attention. Check the Chrome profile and unlock Phantom yourself, then click Connect Phantom. Paper scans are independent.':
+     'Connection not completed. No transaction was requested.');
+ }
+}
+$('connectPhantom').onclick=()=>connectMonitor(false);
+$('watchPublic').onclick=async()=>{const addr=$('watchAddress').value.trim();if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)){walletNotice('Enter a Solana public address. Never enter private keys or recovery words.');return;}if(phantomConnected&&phantomProvider){phantomConnected=false;try{await phantomProvider.disconnect()}catch(e){}}beginWatch(addr,false);skipPhantom(true)};
 $('refreshPhantom').onclick=refreshWatch;
-$('disconnectPhantom').onclick=async()=>{if(phantomConnected&&phantomProvider){try{await phantomProvider.disconnect()}catch(e){}}resetWatch('Public address and displayed balances cleared.');};
+$('disconnectPhantom').onclick=async()=>{
+ const provider=phantomConnected&&phantomProvider;
+ resetWatch('Public address and displayed balances cleared.');
+ skipPhantom(true);
+ if(provider){
+   try{await provider.disconnect()}catch(e){walletNotice('Cleared locally. Check site permissions in Phantom.')}
+ }
+};
 setInterval(()=>{if(watched)refreshWatch()},60000);
 poll();setInterval(poll,2000);setInterval(()=>{if(current?.next_cycle)text('nextScan',Math.max(0,Math.ceil(current.next_cycle-Date.now()/1000))+'s')},1000);
 </script>

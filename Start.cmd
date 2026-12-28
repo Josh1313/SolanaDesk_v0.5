@@ -2,6 +2,8 @@
 setlocal
 cd /d "%~dp0"
 title Solana Autonomous Desk - PAPER ONLY
+set "START_OPTIONS="
+if /i "%~1"=="resume" set "START_OPTIONS=--resume-comparison --no-browser"
 if not defined LOCALAPPDATA goto failed
 set "WALLET_ROOT=%LOCALAPPDATA%\SolanaAutonomousDesk\wallets"
 if exist ".venv\Scripts\python.exe" goto verify
@@ -26,7 +28,7 @@ echo Installing required local Python package...
 :run
 echo Starting the paper-only desk. Keep this window open while monitoring.
 echo Wallet history: "%WALLET_ROOT%"
-.venv\Scripts\python.exe -m desk.app --root "%WALLET_ROOT%" || goto failed
+.venv\Scripts\python.exe -m desk.app --root "%WALLET_ROOT%" %START_OPTIONS% || goto failed
 exit /b 0
 :noPython
 echo Python 3.11 or newer is required. Install it from https://www.python.org/downloads/windows/ and reopen Start.cmd.
